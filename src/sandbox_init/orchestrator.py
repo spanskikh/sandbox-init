@@ -221,6 +221,10 @@ _FALLBACK_WORKER_SHIM = textwrap.dedent(
                         r1.get("effect") != r2.get("effect")
                     ):
                         violations.append("Ambiguous same-priority conflict")
+                    elif r1.get("effect") == r2.get("effect") and (
+                        int(r1.get("priority", 0)) >= int(r2.get("priority", 0))
+                    ):
+                        violations.append("Shadowed redundant rule")
             status = "UNSAT" if violations else "SAT"
             return {
                 "status": status,
@@ -267,6 +271,23 @@ _FALLBACK_WORKER_SHIM = textwrap.dedent(
                 for sk in c.get("claimed_skills", []):
                     if sk.lower() not in allowed:
                         violations.append(f"Hallucinated skill: {sk}")
+                if c.get("company", "").lower() != rec.get("company", "").lower():
+                    violations.append("Company mismatch against SSOT")
+                btxt = c.get("bullet_text", "").lower()
+                vocab = {
+                    s.lower() for r in ssot_json for s in r.get("skills", [])
+                } | {
+                    s.lower()
+                    for s in proposal_json.get("missing_required_skills", [])
+                }
+                for vsk in vocab:
+                    if vsk and vsk in btxt and vsk not in allowed:
+                        violations.append(f"Sneaked skill in bullet: {vsk}")
+                for tok in btxt.replace(".", " ").replace("-", " ").split():
+                    if tok.isdigit() and len(tok) == 4:
+                        yr = int(tok)
+                        if yr < rec["start_year"] or yr > rec["end_year"]:
+                            violations.append(f"Out-of-range year: {yr}")
             return {
                 "status": "UNSAT" if violations else "SAT",
                 "verified_claims": len(proposal_json.get("claims", [])),
@@ -282,6 +303,8 @@ _FALLBACK_WORKER_SHIM = textwrap.dedent(
             violations: list[str] = []
             if balance != 0:
                 violations.append(f"Triple-entry imbalance: {balance}")
+            if pos_vol <= 0:
+                violations.append("Zero-volume ledger entry is forbidden")
             if event_json.get("room_status") != "CLEAN":
                 violations.append("Room is not CLEAN")
             ci = int(event_json.get("check_in_day", 0))

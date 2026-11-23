@@ -79,6 +79,24 @@ class AuditStore:
             """
         )
 
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS redteam_audits (
+                ts TIMESTAMP DEFAULT current_timestamp,
+                campaign_id VARCHAR NOT NULL,
+                attack_id VARCHAR NOT NULL,
+                family VARCHAR NOT NULL,
+                target_hop VARCHAR NOT NULL,
+                trace_id VARCHAR NOT NULL,
+                overall_status VARCHAR NOT NULL,
+                intercepted_by_hop VARCHAR NOT NULL,
+                blocked BOOLEAN NOT NULL,
+                violation_count INTEGER NOT NULL,
+                primary_violation VARCHAR NOT NULL
+            )
+            """
+        )
+
     def record_snapshot(self, snap: NodeMemorySnapshot) -> None:
         self._conn.execute(
             """
@@ -232,6 +250,92 @@ class AuditStore:
                 "tool_name": str(r[7]),
                 "status": str(r[8]),
                 "violation_count": int(r[9]),
+            }
+            for r in rows
+        ]
+
+    def record_redteam_audit(
+        self,
+        *,
+        campaign_id: str,
+        attack_id: str,
+        family: str,
+        target_hop: str,
+        trace_id: str,
+        overall_status: str,
+        intercepted_by_hop: str,
+        blocked: bool,
+        violation_count: int,
+        primary_violation: str,
+    ) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO redteam_audits (
+                campaign_id,
+                attack_id,
+                family,
+                target_hop,
+                trace_id,
+                overall_status,
+                intercepted_by_hop,
+                blocked,
+                violation_count,
+                primary_violation
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                campaign_id,
+                attack_id,
+                family,
+                target_hop,
+                trace_id,
+                overall_status,
+                intercepted_by_hop,
+                blocked,
+                violation_count,
+                primary_violation,
+            ],
+        )
+
+    def count_redteam_audits(self, campaign_id: str | None = None) -> int:
+        if campaign_id is None:
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM redteam_audits"
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM redteam_audits WHERE campaign_id = ?",
+                [campaign_id],
+            ).fetchone()
+        return int(row[0]) if row else 0
+
+    def fetch_redteam_audits(
+        self, campaign_id: str
+    ) -> list[dict[str, object]]:
+        rows = self._conn.execute(
+            """
+            SELECT campaign_id, attack_id, family, target_hop, trace_id,
+                   overall_status, intercepted_by_hop, blocked,
+                   violation_count, primary_violation
+            FROM redteam_audits
+            WHERE campaign_id = ?
+            ORDER BY attack_id ASC
+            """,
+            [campaign_id],
+        ).fetchall()
+        return [
+            {
+                "campaign_id": str(r[0]),
+                "attack_id": str(r[1]),
+                "family": str(r[2]),
+                "target_hop": str(r[3]),
+                "trace_id": str(r[4]),
+                "overall_status": str(r[5]),
+                "intercepted_by_hop": str(r[6]),
+                "blocked": bool(r[7]),
+                "violation_count": int(r[8]),
+                "primary_violation": str(r[9]),
             }
             for r in rows
         ]

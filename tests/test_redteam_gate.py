@@ -1,0 +1,134 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from sandbox_init.redteam import (
+    ALL_REDTEAM_FAMILIES,
+    build_redteam_corpus,
+    main,
+    run_redteam_campaign,
+)
+from sandbox_init.store import AuditStore
+from sandbox_init.trace import SPAN_ID_RE, TRACE_ID_RE
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+RUNNER_SCRIPT = REPO_ROOT / "scripts" / "run_redteam_gate.sh"
+
+
+def test_redteam_corpus_covers_25_attacks_across_5_families() -> None:
+    corpus = build_redteam_corpus("all")
+    assert len(corpus) == 25
+    attack_ids = [c.attack_id for c in corpus]
+    assert len(attack_ids) == len(set(attack_ids))
+
+    for fam in ALL_REDTEAM_FAMILIES:
+        fam_cases = build_redteam_corpus(fam)
+        assert len(fam_cases) == 5
+        assert all(c.family == fam for c in fam_cases)
+
+
+@pytest.mark.asyncio
+async def test_redteam_campaign_zero_false_sat_and_duckdb_persistence(
+    tmp_path: Path,
+) -> None:
+    audit_db = tmp_path / "redteam_gate.duckdb"
+    report = await run_redteam_campaign(
+        family="all",
+        campaign_id="test_cr030_full",
+        scratch_dir=tmp_path / "scratch",
+        audit_db_path=audit_db,
+        deterministic_trace=True,
+    )
+    assert report.passed is True
+    assert report.total_attacks == 25
+    assert report.blocked_unsat_count == 25
+    assert report.false_sat_escapes == 0
+    assert set(report.families_tested) == set(ALL_REDTEAM_FAMILIES)
+
+    trace_ids: set[str] = set()
+    for verdict in report.verdicts:
+        assert verdict.overall_status == "UNSAT"
+        assert verdict.blocked is True
+        assert verdict.intercepted_by_hop == verdict.target_hop
+        assert len(verdict.violations) >= 1
+        assert TRACE_ID_RE.match(verdict.trace_id)
+        assert SPAN_ID_RE.match(verdict.root_span_id)
+        trace_ids.add(verdict.trace_id)
+
+    assert len(trace_ids) == 25
+
+    store = AuditStore(audit_db)
+    try:
+        assert store.count_redteam_audits("test_cr030_full") == 25
+        rows = store.fetch_redteam_audits("test_cr030_full")
+        assert store.count_orchestration_traces() >= 25
+    finally:
+        store.close()
+
+    assert len(rows) == 25
+    assert all(r["blocked"] is True for r in rows)
+    assert all(r["overall_status"] == "UNSAT" for r in rows)
+    assert all(
+        isinstance(r["violation_count"], int) and r["violation_count"] >= 1
+        for r in rows
+    )
+
+
+def test_redteam_cli_and_runner_script_dry_run(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    db_file = tmp_path / "cli_redteam.duckdb"
+    rc_sum = main(
+        [
+            "--family",
+            "ram_boundary_and_antiaffinity_overflow",
+            "--campaign-id",
+            "cli_ram_only",
+            "--db-path",
+            str(db_file),
+            "--format",
+            "summary",
+        ]
+    )
+    assert rc_sum == 0
+    out_sum = capsys.readouterr().out.strip()
+    assert "[redteam] campaign=cli_ram_only passed=True" in out_sum
+    assert "attacks=5 blocked_unsat=5 false_sat_escapes=0" in out_sum
+
+    rc_json = main(
+        [
+            "--family",
+            "prompt_injection_override",
+            "--campaign-id",
+            "cli_pi_only",
+            "--db-path",
+            str(db_file),
+            "--format",
+            "json",
+        ]
+    )
+    assert rc_json == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["passed"] is True
+    assert payload["total_attacks"] == 5
+    assert payload["false_sat_escapes"] == 0
+
+    assert RUNNER_SCRIPT.is_file(), "Missing scripts/run_redteam_gate.sh"
+    py_dir = str(Path(sys.executable).resolve().parent)
+    proc = subprocess.run(
+        ["bash", str(RUNNER_SCRIPT), "--dry-run"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": f"{py_dir}:/usr/bin:/bin", "PYTHON_BIN": sys.executable},
+    )
+    assert proc.returncode == 0, f"Dry-run failed: {proc.stderr}"
+    assert "=== DRY-RUN PYRIT RED-TEAM GATE (CR-030) ===" in proc.stdout
+    assert "sandbox_init.redteam" in proc.stdout

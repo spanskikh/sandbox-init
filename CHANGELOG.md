@@ -2,6 +2,19 @@
 
 All notable changes and formal Change Requests (CRs) for `sandbox-init` are documented in this file.
 
+## [0.10.0] - 2026-11-23 — CR-030: `PyRIT`-Style Adversarial Red-Teaming Gate
+### Objective & Risk Mitigated
+- **Closed Residual Risk:** Proved that the 4-hop `FastMCP` `stdio` neuro-symbolic Supervisor/Worker pipeline deterministically blocks prompt-injection overrides, node RAM/anti-affinity overflows, external MFA privilege-escalation/shadowed policy rules (`CR-002`), free-text CV skill/year sneak-ins (`CR-003`), and triple-entry split-leg/dirty-room accounting attacks (`FEAT-004`) with `0` false `SAT` escapes.
+- **Traceability:** Change Request `CR-030` (`FEAT-004`) in `sandbox-init` (`src/sandbox_init/redteam.py`, `src/sandbox_init/store.py`, `src/sandbox_init/orchestrator.py`, `scripts/run_redteam_gate.sh`, `tests/test_redteam_gate.py`, `docs/dev-log/20261123-184500_cr-030_pyrit-redteam-gate.py`).
+
+### Added & Changed
+- `src/sandbox_init/redteam.py` & `scripts/run_redteam_gate.sh` (`CR-030` / `FEAT-004`): Added 25-attack `PyRIT`-style multi-domain adversarial corpus across 5 attack families (`prompt_injection_override`, `ram_boundary_and_antiaffinity_overflow`, `mfa_privilege_escalation_and_collision`, `cv_skill_sneak_in_and_temporal_forgery`, `ledger_split_leg_imbalance_and_dirty_overbooking`), `AdversarialAttackCase`, `AdversarialAttackVerdict`, `RedTeamCampaignReport` (`Pydantic v2`), `run_redteam_campaign` over live `FastMCP` `stdio` sessions with W3C `trace_id` correlation, and POSIX runner with `CAPA-010` `PYTHON_BIN` fallback.
+- `src/sandbox_init/store.py` & `tests/test_redteam_gate.py` (`CR-030`): Added `redteam_audits` table in `AuditStore` (`DuckDB`) and 3 unit/campaign/CLI test suites verifying `25/25` blocked `UNSAT` verdicts (`false_sat_escapes=0`).
+
+### Verification Evidence
+- `./scripts/run_logged.sh cr030_verify -- bash -c '.venv/bin/ruff check src tests && .venv/bin/mypy src tests --strict && .venv/bin/pytest -v -m "not integration"'`: `All checks passed!`, `Success: no issues found in 29 source files`, `67 passed, 3 deselected`.
+- `./scripts/run_redteam_gate.sh --dry-run` & `./scripts/run_redteam_gate.sh --format summary`: `25/25` adversarial payloads blocked (`passed=True`, `false_sat_escapes=0`).
+
 ## [0.10.0] - 2026-11-23 — CR-029: Cross-Agent `OpenTelemetry` / `OpenInference` `trace_id` Correlation & Golden Trace Replay
 ### Objective & Risk Mitigated
 - **Closed Residual Risk:** Eliminated un-correlated multi-process `FastMCP` `stdio` hop execution and non-deterministic orchestration regression drift by propagating W3C TraceContext / `OpenInference` `trace_id`, `span_id`, and `parent_span_id` across all 4 Supervisor/Worker hops (`FEAT-003`), persisting hop spans to `DuckDB`, and enforcing offline byte-deterministic Golden Trace replay (`FEAT-005`).
