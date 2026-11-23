@@ -6,9 +6,10 @@ import os
 import shlex
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlparse, urlunparse
 
+import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 TopologyMode = Literal["host", "container"]
@@ -23,6 +24,21 @@ CONTAINER_PG_HOST = "host.docker.internal"
 HOST_PG_HOST = "127.0.0.1"
 DEFAULT_PG_PORT = 15432
 CONTAINER_AUDIT_DB = Path("/app/data/audit.duckdb")
+DEFAULT_WARMUP_MODELS: tuple[str, ...] = (
+    "qwen2.5-coder:7b",
+    "nomic-embed-text",
+)
+
+
+class OllamaWarmupResult(BaseModel):
+    """Preflight warmup verdict for local Ollama generative and embedding models."""
+
+    model_config = ConfigDict(frozen=True)
+
+    ollama_url: str = Field(min_length=1)
+    warmed_models: list[str] = Field(default_factory=list)
+    keep_alive: str = Field(min_length=1)
+    ok: bool
 
 
 class TopologyConfig(BaseModel):
@@ -187,6 +203,46 @@ def build_topology_env(
     }
 
 
+def warmup_ollama_models(
+    ollama_url: str,
+    models: Sequence[str] = DEFAULT_WARMUP_MODELS,
+    *,
+    keep_alive: str = "15m",
+    timeout: float = 180.0,
+    transport: httpx.BaseTransport | None = None,
+) -> OllamaWarmupResult:
+    """Preload Ollama generative and embedding models into RAM before live tests."""
+    base_url = ollama_url.rstrip("/")
+    warmed: list[str] = []
+    with httpx.Client(transport=transport, timeout=timeout) as client:
+        for model_name in models:
+            if "embed" in model_name.lower():
+                embed_payload: dict[str, Any] = {
+                    "model": model_name,
+                    "input": "warmup",
+                    "keep_alive": keep_alive,
+                }
+                resp = client.post(f"{base_url}/api/embed", json=embed_payload)
+            else:
+                gen_payload: dict[str, Any] = {
+                    "model": model_name,
+                    "prompt": "ok",
+                    "stream": False,
+                    "keep_alive": keep_alive,
+                    "options": {"num_predict": 1, "temperature": 0.0},
+                }
+                resp = client.post(f"{base_url}/api/generate", json=gen_payload)
+            resp.raise_for_status()
+            warmed.append(model_name)
+
+    return OllamaWarmupResult(
+        ollama_url=base_url,
+        warmed_models=warmed,
+        keep_alive=keep_alive,
+        ok=True,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint exporting resolved topology settings as JSON or shell env."""
     parser = argparse.ArgumentParser(
@@ -210,6 +266,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="Optional repository root for relative data directory resolution.",
     )
+    parser.add_argument(
+        "--warmup-ollama",
+        action="store_true",
+        help="Send preflight keep-alive warmup requests to local Ollama models.",
+    )
+    parser.add_argument(
+        "--warmup-model",
+        action="append",
+        dest="warmup_models",
+        default=None,
+        help="Model name to warm up (defaults to qwen2.5-coder:7b & nomic-embed).",
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
     in_container: bool | None = None
     if args.mode is not None:
@@ -217,6 +285,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     resolved = build_topology_env(
         repo_root=args.repo_root, in_container=in_container
     )
+    if args.warmup_ollama:
+        target_models: Sequence[str] = (
+            tuple(args.warmup_models)
+            if args.warmup_models
+            else DEFAULT_WARMUP_MODELS
+        )
+        warmup_res = warmup_ollama_models(
+            resolved["OLLAMA_URL"],
+            models=target_models,
+        )
+        if args.format == "json":
+            print(warmup_res.model_dump_json(indent=2))
+            return 0
     if args.format == "json":
         print(json.dumps(resolved, indent=2, sort_keys=True))
     else:

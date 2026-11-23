@@ -1,0 +1,614 @@
+from __future__ import annotations
+
+import argparse
+import ast
+import re
+import subprocess
+import tomllib
+from collections.abc import Sequence
+from enum import StrEnum
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from sandbox_init.sbom import sanitize_sbom_file
+
+DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
+ALL_CLUSTER_REPOS: tuple[str, ...] = (
+    "spanskikh",
+    "sandbox-init",
+    "abstract-ops",
+    "interview-ops",
+    "hostel-ops",
+)
+SKIP_DIRS: frozenset[str] = frozenset(
+    {
+        ".git",
+        ".venv",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        "__pycache__",
+        "logs",
+        "data",
+    }
+)
+FORBIDDEN_TRACKED_SUFFIXES: tuple[str, ...] = (
+    ".duckdb",
+    ".duckdb.wal",
+    ".log",
+    ".stdout",
+    ".stderr",
+    ".env",
+)
+CYRILLIC_CHECK_SUFFIXES: frozenset[str] = frozenset(
+    {".md", ".toml", ".yml", ".yaml", ".sh"}
+)
+
+_HOME_PAT = "/" + "home/" + r"[A-Za-z0-9._-]+/"
+_USERS_PAT = "/" + "Users/" + r"[A-Za-z0-9._-]+/"
+_PRIV_KEY_PAT = r"-----BEGIN (?:RSA |EC |OPENSSH )?" + r"PRIVATE KEY-----"
+_SK_PAT = r"\bsk-" + r"[A-Za-z0-9]{20,}\b"
+_GH_PAT = r"\b(?:ghp|gho|github_pat)_" + r"[A-Za-z0-9_]{20,}\b"
+_AWS_PAT = r"\bAKIA" + r"[0-9A-Z]{16}\b"
+
+LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("HOST_HOME_PATH", re.compile(_HOME_PAT)),
+    ("HOST_USERS_PATH", re.compile(_USERS_PAT)),
+    ("PRIVATE_KEY_HEADER", re.compile(_PRIV_KEY_PAT)),
+    ("OPENAI_SK_TOKEN", re.compile(_SK_PAT)),
+    ("GITHUB_PAT_TOKEN", re.compile(_GH_PAT)),
+    ("AWS_ACCESS_KEY", re.compile(_AWS_PAT)),
+)
+CYRILLIC_RE = re.compile(r"[\u0410-\u042f\u0430-\u044f\u0401\u0451]")
+BUG_ID_RE = re.compile(r"\bBUG-\d{3}\b")
+CAPA_ID_RE = re.compile(r"\bCAPA-\d{3}\b")
+FEAT_ID_RE = re.compile(r"\bFEAT-\d{3}\b")
+CR_ID_RE = re.compile(r"\bCR-\d{3}\b")
+
+
+class AuditViolationCode(StrEnum):
+    """Machine-checkable violation categories for pre-release audit gates."""
+
+    LONG_STRING_LITERAL = "LONG_STRING_LITERAL"
+    HOST_PATH_OR_SECRET_LEAK = "HOST_PATH_OR_SECRET_LEAK"
+    CYRILLIC_LANGUAGE_DRIFT = "CYRILLIC_LANGUAGE_DRIFT"
+    VERSION_MISMATCH = "VERSION_MISMATCH"
+    UNREGISTERED_DEFECT_OR_CAPA = "UNREGISTERED_DEFECT_OR_CAPA"
+    CHANGELOG_RELEASES_DRIFT = "CHANGELOG_RELEASES_DRIFT"
+    MISSING_PHASE_LOG = "MISSING_PHASE_LOG"
+    SBOM_HYGIENE_FAILURE = "SBOM_HYGIENE_FAILURE"
+
+
+class AuditViolation(BaseModel):
+    """Single deterministic violation discovered during pre-release audit."""
+
+    model_config = ConfigDict(frozen=True)
+
+    code: AuditViolationCode
+    repo: str
+    file: str
+    detail: str
+
+
+class ReleaseAuditReport(BaseModel):
+    """Aggregated pre-release hygiene, governance, and CAPA-009 audit report."""
+
+    model_config = ConfigDict(frozen=True)
+
+    passed: bool
+    repos_audited: list[str]
+    files_scanned: int = Field(ge=0)
+    target_version: str | None = None
+    checked_phase_logs: list[str] = Field(default_factory=list)
+    violations: list[AuditViolation] = Field(default_factory=list)
+
+
+def _list_repo_files(repo_dir: Path) -> list[Path]:
+    if (repo_dir / ".git").exists():
+        proc = subprocess.run(
+            ["git", "ls-files", "-z"],
+            cwd=repo_dir,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        rels = [p for p in proc.stdout.split("\x00") if p]
+        return [repo_dir / p for p in rels if (repo_dir / p).is_file()]
+
+    found: list[Path] = []
+    for path in sorted(repo_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(repo_dir).parts
+        if any(part in SKIP_DIRS for part in rel_parts):
+            continue
+        found.append(path)
+    return found
+
+
+def _collect_docstring_node_ids(tree: ast.AST) -> set[int]:
+    doc_ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(
+            node,
+            (
+                ast.Module,
+                ast.ClassDef,
+                ast.FunctionDef,
+                ast.AsyncFunctionDef,
+            ),
+        ):
+            if node.body and isinstance(node.body[0], ast.Expr):
+                val = node.body[0].value
+                if isinstance(val, ast.Constant) and isinstance(val.value, str):
+                    doc_ids.add(id(val))
+    return doc_ids
+
+
+def scan_python_string_literals(
+    py_path: Path,
+    repo_name: str,
+    rel_path: str,
+    *,
+    max_len: int = 85,
+) -> list[AuditViolation]:
+    """Scan a Python module via AST for single-line string literals > max_len."""
+    source = py_path.read_text(encoding="utf-8", errors="ignore")
+    try:
+        tree = ast.parse(source, filename=rel_path)
+    except SyntaxError as exc:
+        return [
+            AuditViolation(
+                code=AuditViolationCode.LONG_STRING_LITERAL,
+                repo=repo_name,
+                file=rel_path,
+                detail=f"Python SyntaxError during AST scan: {exc}",
+            )
+        ]
+
+    doc_ids = _collect_docstring_node_ids(tree)
+    violations: list[AuditViolation] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+            continue
+        if id(node) in doc_ids:
+            continue
+        start_line = getattr(node, "lineno", 0)
+        end_line = getattr(node, "end_lineno", start_line)
+        if start_line != end_line:
+            continue
+        text = node.value
+        if "http://" in text or "https://" in text:
+            continue
+        if len(text) > max_len:
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.LONG_STRING_LITERAL,
+                    repo=repo_name,
+                    file=rel_path,
+                    detail=(
+                        f"Line {start_line}: string literal length "
+                        f"{len(text)} > {max_len}"
+                    ),
+                )
+            )
+    return violations
+
+
+def scan_repo_hygiene(
+    repo_dir: Path,
+    repo_name: str,
+    *,
+    max_string_len: int = 85,
+) -> tuple[int, list[AuditViolation]]:
+    """Audit tracked files in a repository for leaks, Cyrillic, and >85 strings."""
+    tracked = _list_repo_files(repo_dir)
+    violations: list[AuditViolation] = []
+
+    for path in tracked:
+        rel = path.relative_to(repo_dir).as_posix()
+        if rel.endswith(FORBIDDEN_TRACKED_SUFFIXES) or rel == ".env":
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.HOST_PATH_OR_SECRET_LEAK,
+                    repo=repo_name,
+                    file=rel,
+                    detail=f"Forbidden tracked runtime artifact: {rel}",
+                )
+            )
+            continue
+
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for label, pattern in LEAK_PATTERNS:
+            if pattern.search(text):
+                violations.append(
+                    AuditViolation(
+                        code=AuditViolationCode.HOST_PATH_OR_SECRET_LEAK,
+                        repo=repo_name,
+                        file=rel,
+                        detail=f"Detected {label} in tracked file",
+                    )
+                )
+
+        if path.suffix in CYRILLIC_CHECK_SUFFIXES and CYRILLIC_RE.search(text):
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.CYRILLIC_LANGUAGE_DRIFT,
+                    repo=repo_name,
+                    file=rel,
+                    detail="Cyrillic character detected in tracked document",
+                )
+            )
+
+        if path.suffix == ".py" and not rel.startswith("docs/dev-log/"):
+            violations.extend(
+                scan_python_string_literals(
+                    path,
+                    repo_name,
+                    rel,
+                    max_len=max_string_len,
+                )
+            )
+
+    return len(tracked), violations
+
+
+def check_version_parity(
+    repo_dir: Path,
+    repo_name: str,
+    target_version: str,
+) -> list[AuditViolation]:
+    """Verify [project].version in pyproject.toml matches target_version (CAPA-011)."""
+    pyproject = repo_dir / "pyproject.toml"
+    if not pyproject.is_file():
+        return [
+            AuditViolation(
+                code=AuditViolationCode.VERSION_MISMATCH,
+                repo=repo_name,
+                file="pyproject.toml",
+                detail="Missing pyproject.toml",
+            )
+        ]
+    data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    actual = str(data.get("project", {}).get("version", ""))
+    if actual != target_version:
+        return [
+            AuditViolation(
+                code=AuditViolationCode.VERSION_MISMATCH,
+                repo=repo_name,
+                file="pyproject.toml",
+                detail=(
+                    f"Package version {actual!r} != target {target_version!r}"
+                ),
+            )
+        ]
+    return []
+
+
+def check_governance_sync(
+    projects_root: Path,
+    repo_dirs: Sequence[Path],
+) -> list[AuditViolation]:
+    """Enforce CAPA-010/012 DEFECTS_AND_CAPA.md and RELEASES.md <-> CHANGELOG sync."""
+    spanskikh_dir = projects_root / "spanskikh"
+    capa_doc = spanskikh_dir / "docs" / "DEFECTS_AND_CAPA.md"
+    releases_doc = spanskikh_dir / "RELEASES.md"
+    if not capa_doc.is_file() or not releases_doc.is_file():
+        return []
+
+    capa_text = capa_doc.read_text(encoding="utf-8")
+    releases_text = releases_doc.read_text(encoding="utf-8")
+
+    defined_bugs = set(BUG_ID_RE.findall(capa_text))
+    defined_capas = set(CAPA_ID_RE.findall(capa_text))
+    defined_feats = set(FEAT_ID_RE.findall(capa_text))
+    registered_crs = set(CR_ID_RE.findall(releases_text))
+
+    violations: list[AuditViolation] = []
+
+    for bug_id in sorted(defined_bugs):
+        if capa_text.count(bug_id) < 2:
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.UNREGISTERED_DEFECT_OR_CAPA,
+                    repo="spanskikh",
+                    file="docs/DEFECTS_AND_CAPA.md",
+                    detail=(
+                        f"{bug_id} must appear in both Summary Matrix "
+                        "and Detailed Records"
+                    ),
+                )
+            )
+
+    sources: list[tuple[str, str, str]] = [
+        ("spanskikh", "RELEASES.md", releases_text)
+    ]
+    for rdir in repo_dirs:
+        clog = rdir / "CHANGELOG.md"
+        if clog.is_file():
+            sources.append(
+                (rdir.name, "CHANGELOG.md", clog.read_text(encoding="utf-8"))
+            )
+
+    for repo_name, rel_file, content in sources:
+        for bug_id in sorted(set(BUG_ID_RE.findall(content))):
+            if bug_id not in defined_bugs:
+                violations.append(
+                    AuditViolation(
+                        code=AuditViolationCode.UNREGISTERED_DEFECT_OR_CAPA,
+                        repo=repo_name,
+                        file=rel_file,
+                        detail=(
+                            f"{bug_id} referenced in {rel_file} is missing "
+                            "from docs/DEFECTS_AND_CAPA.md"
+                        ),
+                    )
+                )
+        for capa_id in sorted(set(CAPA_ID_RE.findall(content))):
+            if capa_id not in defined_capas:
+                violations.append(
+                    AuditViolation(
+                        code=AuditViolationCode.UNREGISTERED_DEFECT_OR_CAPA,
+                        repo=repo_name,
+                        file=rel_file,
+                        detail=(
+                            f"{capa_id} referenced in {rel_file} is missing "
+                            "from docs/DEFECTS_AND_CAPA.md"
+                        ),
+                    )
+                )
+        for feat_id in sorted(set(FEAT_ID_RE.findall(content))):
+            if feat_id not in defined_feats:
+                violations.append(
+                    AuditViolation(
+                        code=AuditViolationCode.UNREGISTERED_DEFECT_OR_CAPA,
+                        repo=repo_name,
+                        file=rel_file,
+                        detail=(
+                            f"{feat_id} referenced in {rel_file} is missing "
+                            "from docs/DEFECTS_AND_CAPA.md"
+                        ),
+                    )
+                )
+        if rel_file == "CHANGELOG.md":
+            for cr_id in sorted(set(CR_ID_RE.findall(content))):
+                if cr_id != "CR-000" and cr_id not in registered_crs:
+                    violations.append(
+                        AuditViolation(
+                            code=AuditViolationCode.CHANGELOG_RELEASES_DRIFT,
+                            repo=repo_name,
+                            file=rel_file,
+                            detail=(
+                                f"{cr_id} in {repo_name}/CHANGELOG.md is not "
+                                "registered in spanskikh/RELEASES.md"
+                            ),
+                        )
+                    )
+
+    return violations
+
+
+def _resolve_phase_log_candidates(
+    projects_root: Path,
+    repo_dirs: Sequence[Path],
+    log_name: str,
+) -> list[Path]:
+    direct = Path(log_name)
+    candidates: list[Path] = [
+        direct,
+        projects_root / "logs" / log_name,
+        projects_root / "spanskikh" / "logs" / log_name,
+    ]
+    for rdir in repo_dirs:
+        candidates.append(rdir / "logs" / log_name)
+    return candidates
+
+
+def check_phase_logs(
+    projects_root: Path,
+    repo_dirs: Sequence[Path],
+    phase_specs: Sequence[str],
+) -> tuple[list[str], list[AuditViolation]]:
+    """Verify CAPA-009 non-empty logs/vX.Y.Z-crNNN-{plan,edit}.log files exist."""
+    checked: list[str] = []
+    violations: list[AuditViolation] = []
+
+    for spec in phase_specs:
+        clean = spec.strip()
+        if not clean:
+            continue
+        expected_names = (
+            [clean]
+            if clean.endswith(".log")
+            else [f"{clean}-plan.log", f"{clean}-edit.log"]
+        )
+        for name in expected_names:
+            checked.append(name)
+            candidates = _resolve_phase_log_candidates(
+                projects_root, repo_dirs, name
+            )
+            valid = [
+                c for c in candidates if c.is_file() and c.stat().st_size > 0
+            ]
+            if not valid:
+                violations.append(
+                    AuditViolation(
+                        code=AuditViolationCode.MISSING_PHASE_LOG,
+                        repo="cluster",
+                        file=f"logs/{name}",
+                        detail=(
+                            f"Missing or empty CAPA-009 phase log: {name}"
+                        ),
+                    )
+                )
+    return checked, violations
+
+
+def run_release_audit(
+    *,
+    projects_root: Path | None = None,
+    repo_root: Path | None = None,
+    all_repos: bool = False,
+    target_version: str | None = None,
+    check_phase_log_specs: Sequence[str] = (),
+    sbom_paths: Sequence[Path] = (),
+    max_string_len: int = 85,
+) -> ReleaseAuditReport:
+    """Execute pre-release hygiene, CAPA-007..012, and phase-log audits."""
+    base_repo = (
+        DEFAULT_REPO_ROOT if repo_root is None else repo_root
+    ).resolve()
+    resolved_projects = (
+        base_repo.parent if projects_root is None else projects_root
+    ).resolve()
+
+    repo_dirs: list[Path] = []
+    if all_repos:
+        for name in ALL_CLUSTER_REPOS:
+            candidate = resolved_projects / name
+            if candidate.is_dir():
+                repo_dirs.append(candidate)
+        if not repo_dirs and base_repo.is_dir():
+            repo_dirs.append(base_repo)
+    else:
+        repo_dirs.append(base_repo)
+
+    total_files = 0
+    violations: list[AuditViolation] = []
+    audited_names: list[str] = []
+
+    for rdir in repo_dirs:
+        rname = rdir.name
+        audited_names.append(rname)
+        count, repo_v = scan_repo_hygiene(
+            rdir,
+            rname,
+            max_string_len=max_string_len,
+        )
+        total_files += count
+        violations.extend(repo_v)
+        if target_version is not None:
+            violations.extend(
+                check_version_parity(rdir, rname, target_version)
+            )
+
+    violations.extend(check_governance_sync(resolved_projects, repo_dirs))
+
+    checked_logs, log_v = check_phase_logs(
+        resolved_projects, repo_dirs, check_phase_log_specs
+    )
+    violations.extend(log_v)
+
+    for sbom_file in sbom_paths:
+        try:
+            sanitize_sbom_file(sbom_file, verify=True)
+        except (FileNotFoundError, ValueError) as exc:
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.SBOM_HYGIENE_FAILURE,
+                    repo="cluster",
+                    file=sbom_file.name,
+                    detail=f"SBOM verification failed: {exc}",
+                )
+            )
+
+    return ReleaseAuditReport(
+        passed=not violations,
+        repos_audited=audited_names,
+        files_scanned=total_files,
+        target_version=target_version,
+        checked_phase_logs=checked_logs,
+        violations=violations,
+    )
+
+
+def _format_summary_line(report: ReleaseAuditReport) -> str:
+    repos_str = ",".join(report.repos_audited)
+    ver_str = report.target_version or "current"
+    return (
+        f"[release-audit] passed={report.passed} repos={repos_str} "
+        f"files={report.files_scanned} target_version={ver_str} "
+        f"phase_logs={len(report.checked_phase_logs)} "
+        f"violations={len(report.violations)}"
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint for automated pre-release and CAPA-009..012 audit."""
+    parser = argparse.ArgumentParser(
+        description="Run pre-release hygiene and CAPA-009..012 governance audit."
+    )
+    parser.add_argument(
+        "--all-repos",
+        action="store_true",
+        help="Audit spanskikh and all 4 dev repositories in projects root.",
+    )
+    parser.add_argument(
+        "--projects-root",
+        type=Path,
+        default=None,
+        help="Workspace directory containing cluster repositories.",
+    )
+    parser.add_argument(
+        "--repo-root",
+        type=Path,
+        default=None,
+        help="Single repository root to audit when --all-repos is not set.",
+    )
+    parser.add_argument(
+        "--target-version",
+        type=str,
+        default=None,
+        help="Optional target [project].version to enforce (CAPA-011).",
+    )
+    parser.add_argument(
+        "--check-phase-logs",
+        nargs="*",
+        default=None,
+        help="CAPA-009 phase log prefixes (e.g. v0.10.0-cr028) or filenames.",
+    )
+    parser.add_argument(
+        "--verify-sbom",
+        action="append",
+        type=Path,
+        dest="sbom_paths",
+        default=None,
+        help="Optional CycloneDX SBOM JSON path to verify (CAPA-007).",
+    )
+    parser.add_argument(
+        "--max-string-len",
+        type=int,
+        default=85,
+        help="Maximum single-line Python string literal length (default: 85).",
+    )
+    parser.add_argument(
+        "--format",
+        choices=("json", "summary"),
+        default="json",
+        help="Output format: 'json' report or one-line 'summary'.",
+    )
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    report = run_release_audit(
+        projects_root=args.projects_root,
+        repo_root=args.repo_root,
+        all_repos=bool(args.all_repos),
+        target_version=args.target_version,
+        check_phase_log_specs=tuple(args.check_phase_logs or ()),
+        sbom_paths=tuple(args.sbom_paths or ()),
+        max_string_len=int(args.max_string_len),
+    )
+
+    if args.format == "summary":
+        print(_format_summary_line(report))
+        for v in report.violations[:10]:
+            print(f"  VIOLATION [{v.code}] {v.repo}/{v.file}: {v.detail}")
+    else:
+        print(report.model_dump_json(indent=2))
+
+    return 0 if report.passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

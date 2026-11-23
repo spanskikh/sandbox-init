@@ -5,7 +5,9 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
+import httpx
 import pytest
 
 from sandbox_init.topology import (
@@ -13,6 +15,7 @@ from sandbox_init.topology import (
     detect_runtime_topology,
     main,
     resolve_topology_config,
+    warmup_ollama_models,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -171,3 +174,48 @@ def test_run_integration_script_dry_run() -> None:
     )
     cli_data = json.loads(sub_cli.stdout)
     assert cli_data["CLUSTER_TOPOLOGY"] in {"host", "container"}
+
+
+def test_warmup_ollama_models_sends_generate_and_embed_requests(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        calls.append((request.url.path, body))
+        if request.url.path == "/api/embed":
+            return httpx.Response(200, json={"embeddings": [[0.1, 0.2]]})
+        return httpx.Response(200, json={"response": "ok"})
+
+    transport = httpx.MockTransport(_handler)
+    res = warmup_ollama_models(
+        "http://127.0.0.1:11434",
+        models=("qwen2.5-coder:7b", "nomic-embed-text"),
+        keep_alive="15m",
+        transport=transport,
+    )
+    assert res.ok is True
+    assert res.warmed_models == ["qwen2.5-coder:7b", "nomic-embed-text"]
+    assert len(calls) == 2
+    assert calls[0][0] == "/api/generate"
+    assert calls[0][1]["model"] == "qwen2.5-coder:7b"
+    assert calls[0][1]["keep_alive"] == "15m"
+    assert calls[0][1]["options"]["num_predict"] == 1
+    assert calls[1][0] == "/api/embed"
+    assert calls[1][1]["model"] == "nomic-embed-text"
+    assert calls[1][1]["keep_alive"] == "15m"
+
+    monkeypatch.setattr(
+        "sandbox_init.topology.warmup_ollama_models",
+        lambda url, models: res,
+    )
+    rc = main(["--warmup-ollama", "--format", "json"])
+    assert rc == 0
+    cli_out = json.loads(capsys.readouterr().out)
+    assert cli_out["ok"] is True
+    assert cli_out["warmed_models"] == [
+        "qwen2.5-coder:7b",
+        "nomic-embed-text",
+    ]

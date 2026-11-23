@@ -7,7 +7,15 @@ export GH_PAGER=cat
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROJECTS_DIR="$(cd "${ROOT_DIR}/.." && pwd)"
-PYTHON_BIN="${ROOT_DIR}/.venv/bin/python"
+if [ -z "${PYTHON_BIN:-}" ]; then
+  if [ -x "${ROOT_DIR}/.venv/bin/python" ]; then
+    PYTHON_BIN="${ROOT_DIR}/.venv/bin/python"
+  elif command -v python3 >/dev/null 2>&1; then
+    PYTHON_BIN="$(command -v python3)"
+  else
+    PYTHON_BIN="python"
+  fi
+fi
 
 DRY_RUN=0
 ORCH_ARGS=()

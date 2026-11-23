@@ -2,6 +2,21 @@
 
 All notable changes and formal Change Requests (CRs) for `sandbox-init` are documented in this file.
 
+## [0.10.0] - 2026-11-23 — CR-028: Pre-Release Audit CLI, `CAPA-009` Phase-Log Gate & `Ollama` Warmup Preflight
+### Objective & Risk Mitigated
+- **Closed Residual Risk:** Automated pre-release hygiene, string-literal (`<= 85` chars), host-path/secret, `pyproject.toml` version parity (`CAPA-011`), `DEFECTS_AND_CAPA.md` registration (`CAPA-010` / `CAPA-012`), and `CAPA-009` phase-log completeness auditing across all 5 repositories (`FEAT-001`), while adding a deterministic `Ollama` CPU warmup preflight (`FEAT-002`) and `CAPA-010` `PYTHON_BIN` shell fallback parity across `run_supervisor_chain.sh` and `sanitize_sbom.sh`.
+- **Traceability:** Change Request `CR-028` (`FEAT-001`, `FEAT-002`) in `sandbox-init` (`src/sandbox_init/release_audit.py`, `scripts/run_release_audit.sh`, `src/sandbox_init/topology.py`, `scripts/run_integration.sh`, `scripts/run_supervisor_chain.sh`, `scripts/sanitize_sbom.sh`, `tests/test_release_audit.py`, `tests/test_topology.py`, `docs/dev-log/20261123-171500_cr-028_release-audit-and-warmup.py`).
+
+### Added & Changed
+- `src/sandbox_init/release_audit.py` & `scripts/run_release_audit.sh` (`CR-028` / `FEAT-001`): Added `ReleaseAuditReport` (`Pydantic v2`), AST single-line string literal scanner (`<= 85` chars), git-tracked host-path/secret/Cyrillic auditor, `pyproject.toml` `--target-version` checker (`CAPA-011`), `DEFECTS_AND_CAPA.md` <-> `RELEASES.md` / `CHANGELOG.md` cross-checker (`CAPA-010` / `CAPA-012`), and `CAPA-009` phase-log verifier (`--check-phase-logs`).
+- `src/sandbox_init/topology.py` & `scripts/run_integration.sh` (`CR-028` / `FEAT-002`): Added `OllamaWarmupResult`, `warmup_ollama_models` (`qwen2.5-coder:7b` `/api/generate` with `num_predict=1` and `nomic-embed-text` `/api/embed` with `keep_alive="15m"`), and `--warmup-ollama` preflight prior to live `@pytest.mark.integration` execution.
+- `scripts/run_supervisor_chain.sh` & `scripts/sanitize_sbom.sh` (`CAPA-010`): Upgraded interpreter resolution to `PYTHON_BIN -> .venv/bin/python -> python3 -> python`.
+- `tests/test_release_audit.py` & `tests/test_topology.py` (`CR-028`): Added 7 new unit/CLI/counterexample and mocked `httpx` warmup tests.
+
+### Verification Evidence
+- `./scripts/run_logged.sh cr028_verify -- bash -c '.venv/bin/ruff check src tests && .venv/bin/mypy src tests --strict && .venv/bin/pytest -v -m "not integration"'`: `All checks passed!`, `Success: no issues found in 25 source files`, `60 passed, 3 deselected`.
+- `./scripts/run_release_audit.sh --dry-run` & `./scripts/run_release_audit.sh --all-repos --format summary`: `passed=True` across all 5 repositories (`0` violations).
+
 ## [0.9.1] - 2026-11-23 — BUG-005: Hosted CI Python Interpreter Fallback in `run_integration.sh`
 ### Objective & Risk Mitigated
 - **Closed Residual Risk:** Fixed GitHub Actions CI failure (run `45188880471`, `BUG-005`) where `scripts/run_integration.sh` hardcoded `.venv/bin/python` and `tests/test_topology.py::test_run_integration_script_dry_run` stripped the active interpreter directory from `PATH` on hosted runners without a local `.venv`.

@@ -77,9 +77,13 @@ for repo_name in "${REPOS[@]}"; do
       echo "POSTGRES_DSN=${POSTGRES_DSN}"
       echo "HOSTEL_PG_DSN=${HOSTEL_PG_DSN}"
       echo "AUDIT_DB_PATH=${AUDIT_DB_PATH}"
+      echo "WARMUP: ${PYTHON_BIN} -m sandbox_init.topology --warmup-ollama --repo-root ${target_repo}"
       echo "CMD: ./scripts/run_logged.sh ${task_slug} -- .venv/bin/pytest -v -m integration ${PYTEST_ARGS[*]:-}"
       exit 0
     fi
+
+    PYTHONPATH="${ROOT_DIR}/src" "${PYTHON_BIN}" \
+      -m sandbox_init.topology --warmup-ollama --repo-root "${target_repo}" >/dev/null || exit 1
 
     mkdir -p "${target_repo}/data"
     ./scripts/run_logged.sh "${task_slug}" -- \
