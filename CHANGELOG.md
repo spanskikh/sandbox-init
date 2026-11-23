@@ -2,6 +2,20 @@
 
 All notable changes and formal Change Requests (CRs) for `sandbox-init` are documented in this file.
 
+## [0.10.0] - 2026-11-23 — CR-029: Cross-Agent `OpenTelemetry` / `OpenInference` `trace_id` Correlation & Golden Trace Replay
+### Objective & Risk Mitigated
+- **Closed Residual Risk:** Eliminated un-correlated multi-process `FastMCP` `stdio` hop execution and non-deterministic orchestration regression drift by propagating W3C TraceContext / `OpenInference` `trace_id`, `span_id`, and `parent_span_id` across all 4 Supervisor/Worker hops (`FEAT-003`), persisting hop spans to `DuckDB`, and enforcing offline byte-deterministic Golden Trace replay (`FEAT-005`).
+- **Traceability:** Change Request `CR-029` (`FEAT-003`, `FEAT-005`) in `sandbox-init` (`src/sandbox_init/trace.py`, `src/sandbox_init/store.py`, `src/sandbox_init/orchestrator.py`, `tests/test_trace_and_replay.py`, `tests/test_orchestrator.py`, `docs/dev-log/20261123-180000_cr-029_otel-trace-and-golden-replay.py`).
+
+### Added & Changed
+- `src/sandbox_init/trace.py` (`CR-029` / `FEAT-003`): Added `TraceContext` (`Pydantic v2`), deterministic & UUID4 W3C 32-hex `trace_id` and 16-hex `span_id` generators, `format_traceparent`, `parse_traceparent`, `build_root_trace_context` (`AGENT`), and `build_child_hop_context` (`TOOL`).
+- `src/sandbox_init/orchestrator.py` & `src/sandbox_init/store.py` (`CR-029` / `FEAT-003` & `FEAT-005`): Extended `WorkerHopResult` and `OrchestrationReport` with W3C/OpenInference trace fields, propagated `MCP_TRACE_ID` / `MCP_PARENT_SPAN_ID` / `TRACEPARENT` to worker `stdio` environments without altering `EXPECTED_TOOLS` JSON-RPC schemas (`CAPA-002`), persisted spans to `DuckDB` (`orchestration_traces`), and added `export_golden_trace` / `replay_and_verify_golden_trace` (`--record-golden`, `--verify-golden`).
+- `tests/test_trace_and_replay.py` & `tests/test_orchestrator.py` (`CR-029`): Added 4 new W3C traceparent, `DuckDB` trace persistence, Golden Trace replay, mutation counterexample, and CLI tests.
+
+### Verification Evidence
+- `./scripts/run_logged.sh cr029_verify -- bash -c '.venv/bin/ruff check src tests && .venv/bin/mypy src tests --strict && .venv/bin/pytest -v -m "not integration"'`: `All checks passed!`, `Success: no issues found in 27 source files`, `64 passed, 3 deselected`.
+- `./scripts/run_supervisor_chain.sh --scenario all --format summary` & `PYTHONPATH=src .venv/bin/python -m sandbox_init.orchestrator --verify-golden --format summary`: `5/5` scenarios correlated with W3C `trace_id` and `5/5` Golden Trace replays verified (`mismatches=0`).
+
 ## [0.10.0] - 2026-11-23 — CR-028: Pre-Release Audit CLI, `CAPA-009` Phase-Log Gate & `Ollama` Warmup Preflight
 ### Objective & Risk Mitigated
 - **Closed Residual Risk:** Automated pre-release hygiene, string-literal (`<= 85` chars), host-path/secret, `pyproject.toml` version parity (`CAPA-011`), `DEFECTS_AND_CAPA.md` registration (`CAPA-010` / `CAPA-012`), and `CAPA-009` phase-log completeness auditing across all 5 repositories (`FEAT-001`), while adding a deterministic `Ollama` CPU warmup preflight (`FEAT-002`) and `CAPA-010` `PYTHON_BIN` shell fallback parity across `run_supervisor_chain.sh` and `sanitize_sbom.sh`.

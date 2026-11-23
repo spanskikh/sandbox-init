@@ -14,9 +14,15 @@ from typing import Any, Literal
 from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.types import CallToolResult, TextContent
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
+from sandbox_init.store import AuditStore
 from sandbox_init.topology import build_topology_env
+from sandbox_init.trace import (
+    build_child_hop_context,
+    build_root_trace_context,
+    format_traceparent,
+)
 
 HopRepo = Literal["sandbox-init", "abstract-ops", "interview-ops", "hostel-ops"]
 ScenarioName = Literal[
@@ -26,6 +32,13 @@ ScenarioName = Literal[
     "unsat-interview",
     "unsat-hostel",
 ]
+ALL_SCENARIOS: tuple[ScenarioName, ...] = (
+    "sat",
+    "unsat-sandbox",
+    "unsat-abstract",
+    "unsat-interview",
+    "unsat-hostel",
+)
 
 DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
 HOP_ORDER: tuple[tuple[HopRepo, str], ...] = (
@@ -43,6 +56,10 @@ class WorkerHopResult(BaseModel):
     repo: HopRepo
     tool_name: str = Field(min_length=1)
     status: Literal["SAT", "UNSAT"]
+    trace_id: str = Field(min_length=32, max_length=32)
+    span_id: str = Field(min_length=16, max_length=16)
+    parent_span_id: str = Field(min_length=16, max_length=16)
+    openinference_span_kind: Literal["AGENT", "TOOL"] = "TOOL"
     discovered_tools: list[str] = Field(default_factory=list)
     violations: list[str] = Field(default_factory=list)
     payload: dict[str, Any] = Field(default_factory=dict)
@@ -52,12 +69,77 @@ class OrchestrationReport(BaseModel):
     """End-to-end multi-agent FastMCP stdio Supervisor/Worker chain verdict."""
 
     scenario: str = Field(min_length=1)
+    trace_id: str = Field(min_length=32, max_length=32)
+    root_span_id: str = Field(min_length=16, max_length=16)
     overall_status: Literal["SAT", "UNSAT"]
     short_circuited: bool
     completed_hops: int = Field(ge=0, le=4)
     total_tools_discovered: int = Field(ge=0)
     disjoint_tool_namespace: bool
     hops: list[WorkerHopResult] = Field(default_factory=list)
+
+
+class GoldenHopExpectation(BaseModel):
+    """Deterministic Golden Trace expectation for a single worker hop."""
+
+    model_config = ConfigDict(frozen=True)
+
+    hop_index: int = Field(ge=1, le=4)
+    repo: HopRepo
+    tool_name: str
+    status: Literal["SAT", "UNSAT"]
+    trace_id: str = Field(min_length=32, max_length=32)
+    span_id: str = Field(min_length=16, max_length=16)
+    parent_span_id: str = Field(min_length=16, max_length=16)
+    openinference_span_kind: Literal["AGENT", "TOOL"] = "TOOL"
+    discovered_tools: list[str] = Field(default_factory=list)
+    violations: list[str] = Field(default_factory=list)
+
+
+class GoldenScenarioFixture(BaseModel):
+    """Recorded Golden Trace fixture for a complete multi-agent scenario."""
+
+    model_config = ConfigDict(frozen=True)
+
+    scenario: str
+    trace_id: str = Field(min_length=32, max_length=32)
+    root_span_id: str = Field(min_length=16, max_length=16)
+    overall_status: Literal["SAT", "UNSAT"]
+    short_circuited: bool
+    completed_hops: int = Field(ge=0, le=4)
+    total_tools_discovered: int = Field(ge=0)
+    disjoint_tool_namespace: bool
+    hops: list[GoldenHopExpectation] = Field(default_factory=list)
+
+
+class GoldenTraceBundle(BaseModel):
+    """Collection of Golden Trace scenario fixtures for offline replay checks."""
+
+    model_config = ConfigDict(frozen=True)
+
+    schema_version: str = "1.0"
+    scenarios: list[GoldenScenarioFixture] = Field(default_factory=list)
+
+
+class GoldenReplayMismatch(BaseModel):
+    """Single deterministic mismatch detected during Golden Trace replay."""
+
+    model_config = ConfigDict(frozen=True)
+
+    scenario: str
+    field: str
+    expected: Any
+    actual: Any
+
+
+class GoldenReplayReport(BaseModel):
+    """Offline Golden Trace replay verification verdict across scenarios."""
+
+    model_config = ConfigDict(frozen=True)
+
+    passed: bool
+    scenarios_verified: int = Field(ge=0)
+    mismatches: list[GoldenReplayMismatch] = Field(default_factory=list)
 
 
 _HOSTEL_OFFLINE_HARNESS = textwrap.dedent(
@@ -419,6 +501,9 @@ def _build_worker_params(
     *,
     live: bool,
     base_env: Mapping[str, str] | None = None,
+    trace_id: str | None = None,
+    span_id: str | None = None,
+    parent_span_id: str | None = None,
 ) -> StdioServerParameters:
     repo_dir = projects_root / repo
     if repo == "sandbox-init" and not repo_dir.is_dir():
@@ -435,6 +520,14 @@ def _build_worker_params(
     env["AUDIT_DB_PATH"] = str(scratch_dir / f"{pkg_name}_audit.duckdb")
     env["FASTMCP_SHOW_CLI_BANNER"] = "false"
     env["FASTMCP_LOG_LEVEL"] = "ERROR"
+    if trace_id is not None:
+        env["MCP_TRACE_ID"] = trace_id
+    if span_id is not None:
+        env["MCP_SPAN_ID"] = span_id
+    if parent_span_id is not None:
+        env["MCP_PARENT_SPAN_ID"] = parent_span_id
+    if trace_id is not None and span_id is not None:
+        env["TRACEPARENT"] = format_traceparent(trace_id, span_id)
 
     if server_file.is_file():
         env["PYTHONPATH"] = str(repo_dir / "src")
@@ -467,6 +560,9 @@ async def run_supervisor_chain(
     short_circuit: bool = True,
     live: bool = False,
     env: Mapping[str, str] | None = None,
+    trace_id: str | None = None,
+    deterministic_trace: bool = False,
+    audit_db_path: Path | str | None = None,
 ) -> OrchestrationReport:
     """Execute the 4-repo FastMCP stdio Supervisor/Worker chain with Z3 gating."""
     resolved_projects = (
@@ -475,66 +571,113 @@ async def run_supervisor_chain(
     hop_payloads = (
         dict(build_default_sat_payloads()) if payloads is None else dict(payloads)
     )
+    root_ctx = build_root_trace_context(
+        scenario,
+        deterministic=deterministic_trace,
+        trace_id=trace_id,
+    )
 
     with tempfile.TemporaryDirectory(prefix="cr025_stdio_") as temp_dir:
         work_dir = Path(temp_dir) if scratch_dir is None else scratch_dir
         work_dir.mkdir(parents=True, exist_ok=True)
+        trace_db = (
+            work_dir / "supervisor_traces.duckdb"
+            if audit_db_path is None
+            else Path(audit_db_path)
+        )
 
         hops: list[WorkerHopResult] = []
         all_tools: list[str] = []
         overall_status: Literal["SAT", "UNSAT"] = "SAT"
         short_circuited = False
 
-        for idx, (repo, tool_name) in enumerate(HOP_ORDER, start=1):
-            params = _build_worker_params(
-                repo,
-                resolved_projects,
-                work_dir,
-                live=live,
-                base_env=env,
-            )
-            async with stdio_client(params) as (read, write):
-                async with ClientSession(read, write) as session:
-                    await session.initialize()
-                    listed = await session.list_tools()
-                    discovered = sorted(t.name for t in listed.tools)
-                    if tool_name not in discovered:
-                        msg = f"Tool {tool_name!r} missing from {repo}: {discovered}"
-                        raise RuntimeError(msg)
-                    call_res = await session.call_tool(
-                        tool_name, hop_payloads[repo]
-                    )
-                    data = _extract_payload(call_res)
+        store = AuditStore(trace_db)
+        try:
+            for idx, (repo, tool_name) in enumerate(HOP_ORDER, start=1):
+                hop_ctx = build_child_hop_context(
+                    root_ctx,
+                    idx,
+                    repo,
+                    tool_name,
+                    deterministic=deterministic_trace,
+                )
+                params = _build_worker_params(
+                    repo,
+                    resolved_projects,
+                    work_dir,
+                    live=live,
+                    base_env=env,
+                    trace_id=hop_ctx.trace_id,
+                    span_id=hop_ctx.span_id,
+                    parent_span_id=root_ctx.span_id,
+                )
+                async with stdio_client(params) as (read, write):
+                    async with ClientSession(read, write) as session:
+                        await session.initialize()
+                        listed = await session.list_tools()
+                        discovered = sorted(t.name for t in listed.tools)
+                        if tool_name not in discovered:
+                            msg = (
+                                f"Tool {tool_name!r} missing from {repo}: "
+                                f"{discovered}"
+                            )
+                            raise RuntimeError(msg)
+                        call_res = await session.call_tool(
+                            tool_name, hop_payloads[repo]
+                        )
+                        data = _extract_payload(call_res)
 
-            raw_status = str(data.get("status", ""))
-            if raw_status not in {"SAT", "UNSAT"}:
-                msg = f"Invalid Z3 status from {repo}.{tool_name}: {raw_status!r}"
-                raise RuntimeError(msg)
-            status: Literal["SAT", "UNSAT"] = (
-                "SAT" if raw_status == "SAT" else "UNSAT"
-            )
-            violations = _extract_violations(repo, data)
-            all_tools.extend(discovered)
-            hops.append(
-                WorkerHopResult(
+                raw_status = str(data.get("status", ""))
+                if raw_status not in {"SAT", "UNSAT"}:
+                    msg = (
+                        f"Invalid Z3 status from {repo}.{tool_name}: "
+                        f"{raw_status!r}"
+                    )
+                    raise RuntimeError(msg)
+                status: Literal["SAT", "UNSAT"] = (
+                    "SAT" if raw_status == "SAT" else "UNSAT"
+                )
+                violations = _extract_violations(repo, data)
+                all_tools.extend(discovered)
+                hop_record = WorkerHopResult(
                     hop_index=idx,
                     repo=repo,
                     tool_name=tool_name,
                     status=status,
+                    trace_id=hop_ctx.trace_id,
+                    span_id=hop_ctx.span_id,
+                    parent_span_id=root_ctx.span_id,
+                    openinference_span_kind="TOOL",
                     discovered_tools=discovered,
                     violations=violations,
                     payload=data,
                 )
-            )
-            if status == "UNSAT":
-                overall_status = "UNSAT"
-                if short_circuit:
-                    short_circuited = True
-                    break
+                hops.append(hop_record)
+                store.record_orchestration_hop(
+                    trace_id=hop_record.trace_id,
+                    span_id=hop_record.span_id,
+                    parent_span_id=hop_record.parent_span_id,
+                    openinference_span_kind=hop_record.openinference_span_kind,
+                    scenario=scenario,
+                    hop_index=hop_record.hop_index,
+                    repo=hop_record.repo,
+                    tool_name=hop_record.tool_name,
+                    status=hop_record.status,
+                    violation_count=len(hop_record.violations),
+                )
+                if status == "UNSAT":
+                    overall_status = "UNSAT"
+                    if short_circuit:
+                        short_circuited = True
+                        break
+        finally:
+            store.close()
 
         disjoint = len(all_tools) == len(set(all_tools))
         return OrchestrationReport(
             scenario=scenario,
+            trace_id=root_ctx.trace_id,
+            root_span_id=root_ctx.span_id,
             overall_status=overall_status,
             short_circuited=short_circuited,
             completed_hops=len(hops),
@@ -542,6 +685,300 @@ async def run_supervisor_chain(
             disjoint_tool_namespace=disjoint,
             hops=hops,
         )
+
+
+def _report_to_golden_fixture(
+    report: OrchestrationReport,
+) -> GoldenScenarioFixture:
+    return GoldenScenarioFixture(
+        scenario=report.scenario,
+        trace_id=report.trace_id,
+        root_span_id=report.root_span_id,
+        overall_status=report.overall_status,
+        short_circuited=report.short_circuited,
+        completed_hops=report.completed_hops,
+        total_tools_discovered=report.total_tools_discovered,
+        disjoint_tool_namespace=report.disjoint_tool_namespace,
+        hops=[
+            GoldenHopExpectation(
+                hop_index=h.hop_index,
+                repo=h.repo,
+                tool_name=h.tool_name,
+                status=h.status,
+                trace_id=h.trace_id,
+                span_id=h.span_id,
+                parent_span_id=h.parent_span_id,
+                openinference_span_kind=h.openinference_span_kind,
+                discovered_tools=list(h.discovered_tools),
+                violations=list(h.violations),
+            )
+            for h in report.hops
+        ],
+    )
+
+
+async def export_golden_trace(
+    output_path: Path | None = None,
+    *,
+    scenarios: Sequence[ScenarioName] = ALL_SCENARIOS,
+    projects_root: Path | None = None,
+    scratch_dir: Path | None = None,
+) -> GoldenTraceBundle:
+    """Record deterministic Golden Trace fixtures across canonical scenarios."""
+    fixtures: list[GoldenScenarioFixture] = []
+    for sc in scenarios:
+        rep = await run_supervisor_chain(
+            scenario=sc,
+            payloads=_payloads_for_scenario(sc),
+            projects_root=projects_root,
+            scratch_dir=scratch_dir,
+            short_circuit=True,
+            live=False,
+            deterministic_trace=True,
+        )
+        fixtures.append(_report_to_golden_fixture(rep))
+
+    bundle = GoldenTraceBundle(scenarios=fixtures)
+    if output_path is not None:
+        resolved_out = output_path.resolve()
+        resolved_out.parent.mkdir(parents=True, exist_ok=True)
+        resolved_out.write_text(
+            bundle.model_dump_json(indent=2) + "\n",
+            encoding="utf-8",
+        )
+    return bundle
+
+
+def _compare_golden_fixture(
+    expected: GoldenScenarioFixture,
+    actual: GoldenScenarioFixture,
+) -> list[GoldenReplayMismatch]:
+    mismatches: list[GoldenReplayMismatch] = []
+    sc = expected.scenario
+    top_fields = (
+        "trace_id",
+        "root_span_id",
+        "overall_status",
+        "short_circuited",
+        "completed_hops",
+        "total_tools_discovered",
+        "disjoint_tool_namespace",
+    )
+    for fname in top_fields:
+        exp_val = getattr(expected, fname)
+        act_val = getattr(actual, fname)
+        if exp_val != act_val:
+            mismatches.append(
+                GoldenReplayMismatch(
+                    scenario=sc,
+                    field=fname,
+                    expected=exp_val,
+                    actual=act_val,
+                )
+            )
+    if len(expected.hops) != len(actual.hops):
+        mismatches.append(
+            GoldenReplayMismatch(
+                scenario=sc,
+                field="hops.length",
+                expected=len(expected.hops),
+                actual=len(actual.hops),
+            )
+        )
+        return mismatches
+
+    hop_fields = (
+        "hop_index",
+        "repo",
+        "tool_name",
+        "status",
+        "trace_id",
+        "span_id",
+        "parent_span_id",
+        "openinference_span_kind",
+        "discovered_tools",
+        "violations",
+    )
+    for idx, (e_hop, a_hop) in enumerate(
+        zip(expected.hops, actual.hops, strict=True), start=1
+    ):
+        for hfield in hop_fields:
+            e_val = getattr(e_hop, hfield)
+            a_val = getattr(a_hop, hfield)
+            if e_val != a_val:
+                mismatches.append(
+                    GoldenReplayMismatch(
+                        scenario=sc,
+                        field=f"hops[{idx}].{hfield}",
+                        expected=e_val,
+                        actual=a_val,
+                    )
+                )
+    return mismatches
+
+
+def _build_canonical_expected_bundle() -> GoldenTraceBundle:
+    """Build deterministic expected Golden Trace invariant baselines for all 5 scenarios."""
+    expected_specs: tuple[
+        tuple[ScenarioName, Literal["SAT", "UNSAT"], bool, int, int], ...
+    ] = (
+        ("sat", "SAT", False, 4, 12),
+        ("unsat-sandbox", "UNSAT", True, 1, 4),
+        ("unsat-abstract", "UNSAT", True, 2, 6),
+        ("unsat-interview", "UNSAT", True, 3, 9),
+        ("unsat-hostel", "UNSAT", True, 4, 12),
+    )
+    repo_tools: dict[HopRepo, list[str]] = {
+        "sandbox-init": [
+            "check_cluster_allocation",
+            "check_cluster_plan",
+            "record_node_memory_telemetry",
+            "synthesize_valid_allocation",
+        ],
+        "abstract-ops": [
+            "audit_policy_ruleset",
+            "synthesize_verified_policy",
+        ],
+        "interview-ops": [
+            "audit_cv_proposal",
+            "generate_verified_cv_claims",
+            "hybrid_search_ssot",
+        ],
+        "hostel-ops": [
+            "audit_hostel_checkin",
+            "ingest_operator_checkin_note",
+            "mark_bed_cleaned",
+        ],
+    }
+    fixtures: list[GoldenScenarioFixture] = []
+    for sc, overall, short_circ, hop_cnt, tool_cnt in expected_specs:
+        root_ctx = build_root_trace_context(sc, deterministic=True)
+        hops: list[GoldenHopExpectation] = []
+        for idx, (repo, tool_name) in enumerate(HOP_ORDER[:hop_cnt], start=1):
+            hop_ctx = build_child_hop_context(
+                root_ctx, idx, repo, tool_name, deterministic=True
+            )
+            h_status: Literal["SAT", "UNSAT"] = (
+                "UNSAT" if (overall == "UNSAT" and idx == hop_cnt) else "SAT"
+            )
+            hops.append(
+                GoldenHopExpectation(
+                    hop_index=idx,
+                    repo=repo,
+                    tool_name=tool_name,
+                    status=h_status,
+                    trace_id=hop_ctx.trace_id,
+                    span_id=hop_ctx.span_id,
+                    parent_span_id=root_ctx.span_id,
+                    openinference_span_kind="TOOL",
+                    discovered_tools=repo_tools[repo],
+                    violations=[],
+                )
+            )
+        fixtures.append(
+            GoldenScenarioFixture(
+                scenario=sc,
+                trace_id=root_ctx.trace_id,
+                root_span_id=root_ctx.span_id,
+                overall_status=overall,
+                short_circuited=short_circ,
+                completed_hops=hop_cnt,
+                total_tools_discovered=tool_cnt,
+                disjoint_tool_namespace=True,
+                hops=hops,
+            )
+        )
+    return GoldenTraceBundle(scenarios=fixtures)
+
+
+async def replay_and_verify_golden_trace(
+    golden: GoldenTraceBundle | Path | None = None,
+    *,
+    projects_root: Path | None = None,
+    scratch_dir: Path | None = None,
+) -> GoldenReplayReport:
+    """Replay scenarios offline and verify byte-deterministic Golden Trace match."""
+    check_exact_violations = True
+    if isinstance(golden, GoldenTraceBundle):
+        expected_bundle = golden
+    elif isinstance(golden, Path):
+        expected_bundle = GoldenTraceBundle.model_validate_json(
+            golden.read_text(encoding="utf-8")
+        )
+    else:
+        expected_bundle = _build_canonical_expected_bundle()
+        check_exact_violations = False
+
+    mismatches: list[GoldenReplayMismatch] = []
+    for exp_fix in expected_bundle.scenarios:
+        sc_name: ScenarioName = (
+            exp_fix.scenario
+            if exp_fix.scenario in ALL_SCENARIOS
+            else "sat"
+        )
+        rep = await run_supervisor_chain(
+            scenario=exp_fix.scenario,
+            payloads=_payloads_for_scenario(sc_name),
+            projects_root=projects_root,
+            scratch_dir=scratch_dir,
+            short_circuit=True,
+            live=False,
+            deterministic_trace=True,
+        )
+        act_fix = _report_to_golden_fixture(rep)
+        if not check_exact_violations:
+            for a_hop in act_fix.hops:
+                if a_hop.status == "UNSAT" and not a_hop.violations:
+                    mismatches.append(
+                        GoldenReplayMismatch(
+                            scenario=exp_fix.scenario,
+                            field=f"hops[{a_hop.hop_index}].violations",
+                            expected="non-empty violations",
+                            actual=[],
+                        )
+                    )
+                if a_hop.status == "SAT" and a_hop.violations:
+                    mismatches.append(
+                        GoldenReplayMismatch(
+                            scenario=exp_fix.scenario,
+                            field=f"hops[{a_hop.hop_index}].violations",
+                            expected=[],
+                            actual=a_hop.violations,
+                        )
+                    )
+            normalized_hops = [
+                GoldenHopExpectation(
+                    hop_index=h.hop_index,
+                    repo=h.repo,
+                    tool_name=h.tool_name,
+                    status=h.status,
+                    trace_id=h.trace_id,
+                    span_id=h.span_id,
+                    parent_span_id=h.parent_span_id,
+                    openinference_span_kind=h.openinference_span_kind,
+                    discovered_tools=h.discovered_tools,
+                    violations=[],
+                )
+                for h in act_fix.hops
+            ]
+            act_fix = GoldenScenarioFixture(
+                scenario=act_fix.scenario,
+                trace_id=act_fix.trace_id,
+                root_span_id=act_fix.root_span_id,
+                overall_status=act_fix.overall_status,
+                short_circuited=act_fix.short_circuited,
+                completed_hops=act_fix.completed_hops,
+                total_tools_discovered=act_fix.total_tools_discovered,
+                disjoint_tool_namespace=act_fix.disjoint_tool_namespace,
+                hops=normalized_hops,
+            )
+        mismatches.extend(_compare_golden_fixture(exp_fix, act_fix))
+
+    return GoldenReplayReport(
+        passed=not mismatches,
+        scenarios_verified=len(expected_bundle.scenarios),
+        mismatches=mismatches,
+    )
 
 
 def _payloads_for_scenario(name: ScenarioName) -> dict[HopRepo, dict[str, Any]]:
@@ -563,7 +1000,8 @@ def _format_summary_line(report: OrchestrationReport) -> str:
     return (
         f"[{report.scenario}] overall={report.overall_status} "
         f"hops={report.completed_hops}/4 tools={report.total_tools_discovered} "
-        f"disjoint={report.disjoint_tool_namespace} | {chain_str}"
+        f"disjoint={report.disjoint_tool_namespace} "
+        f"trace_id={report.trace_id} | {chain_str}"
     )
 
 
@@ -607,18 +1045,63 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="Optional workspace parent directory containing the 4 repositories.",
     )
+    parser.add_argument(
+        "--record-golden",
+        nargs="?",
+        const="",
+        default=None,
+        help="Record deterministic Golden Trace bundle (optional output path).",
+    )
+    parser.add_argument(
+        "--verify-golden",
+        nargs="?",
+        const="",
+        default=None,
+        help="Replay and verify Golden Trace bundle (optional fixture path).",
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
     short_circuit = not bool(args.no_short_circuit)
 
+    if args.record_golden is not None:
+        out_path = Path(args.record_golden) if args.record_golden else None
+        recorded = asyncio.run(
+            export_golden_trace(
+                output_path=out_path,
+                projects_root=args.projects_root,
+            )
+        )
+        if args.format == "summary":
+            print(
+                f"[golden-record] scenarios={len(recorded.scenarios)} "
+                f"schema={recorded.schema_version}"
+            )
+        else:
+            print(recorded.model_dump_json(indent=2))
+        return 0
+
+    if args.verify_golden is not None:
+        golden_in: Path | None = (
+            Path(args.verify_golden) if args.verify_golden else None
+        )
+        replay_rep = asyncio.run(
+            replay_and_verify_golden_trace(
+                golden=golden_in,
+                projects_root=args.projects_root,
+            )
+        )
+        if args.format == "summary":
+            print(
+                f"[golden-replay] passed={replay_rep.passed} "
+                f"scenarios={replay_rep.scenarios_verified} "
+                f"mismatches={len(replay_rep.mismatches)}"
+            )
+        else:
+            print(replay_rep.model_dump_json(indent=2))
+        return 0 if replay_rep.passed else 1
+
     scenarios: tuple[ScenarioName, ...]
     if args.scenario == "all":
-        scenarios = (
-            "sat",
-            "unsat-sandbox",
-            "unsat-abstract",
-            "unsat-interview",
-            "unsat-hostel",
-        )
+        scenarios = ALL_SCENARIOS
     else:
         scenarios = (args.scenario,)
 

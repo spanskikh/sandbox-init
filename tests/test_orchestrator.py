@@ -31,6 +31,8 @@ async def test_supervisor_chain_end_to_end_sat(tmp_path: Path) -> None:
     assert report.completed_hops == 4
     assert report.total_tools_discovered == 12
     assert report.disjoint_tool_namespace is True
+    assert len(report.trace_id) == 32
+    assert len(report.root_span_id) == 16
 
     expected_order = [
         ("sandbox-init", "check_cluster_plan"),
@@ -43,6 +45,10 @@ async def test_supervisor_chain_end_to_end_sat(tmp_path: Path) -> None:
     for hop in report.hops:
         assert hop.status == "SAT"
         assert hop.violations == []
+        assert hop.trace_id == report.trace_id
+        assert hop.parent_span_id == report.root_span_id
+        assert len(hop.span_id) == 16
+        assert hop.openinference_span_kind == "TOOL"
 
 
 @pytest.mark.asyncio

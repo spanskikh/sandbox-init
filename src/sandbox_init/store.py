@@ -61,6 +61,24 @@ class AuditStore:
             """
         )
 
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS orchestration_traces (
+                ts TIMESTAMP DEFAULT current_timestamp,
+                trace_id VARCHAR NOT NULL,
+                span_id VARCHAR NOT NULL,
+                parent_span_id VARCHAR NOT NULL,
+                openinference_span_kind VARCHAR NOT NULL,
+                scenario VARCHAR NOT NULL,
+                hop_index INTEGER NOT NULL,
+                repo VARCHAR NOT NULL,
+                tool_name VARCHAR NOT NULL,
+                status VARCHAR NOT NULL,
+                violation_count INTEGER NOT NULL
+            )
+            """
+        )
+
     def record_snapshot(self, snap: NodeMemorySnapshot) -> None:
         self._conn.execute(
             """
@@ -130,6 +148,93 @@ class AuditStore:
         query = "SELECT status, COUNT(*) FROM verdicts GROUP BY status"
         rows = self._conn.execute(query).fetchall()
         return {str(status): int(cnt) for status, cnt in rows}
+
+    def record_orchestration_hop(
+        self,
+        *,
+        trace_id: str,
+        span_id: str,
+        parent_span_id: str,
+        openinference_span_kind: str,
+        scenario: str,
+        hop_index: int,
+        repo: str,
+        tool_name: str,
+        status: str,
+        violation_count: int,
+    ) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO orchestration_traces (
+                trace_id,
+                span_id,
+                parent_span_id,
+                openinference_span_kind,
+                scenario,
+                hop_index,
+                repo,
+                tool_name,
+                status,
+                violation_count
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                trace_id,
+                span_id,
+                parent_span_id,
+                openinference_span_kind,
+                scenario,
+                hop_index,
+                repo,
+                tool_name,
+                status,
+                violation_count,
+            ],
+        )
+
+    def count_orchestration_traces(
+        self, trace_id: str | None = None
+    ) -> int:
+        if trace_id is None:
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM orchestration_traces"
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM orchestration_traces WHERE trace_id = ?",
+                [trace_id],
+            ).fetchone()
+        return int(row[0]) if row else 0
+
+    def fetch_orchestration_traces(
+        self, trace_id: str
+    ) -> list[dict[str, object]]:
+        rows = self._conn.execute(
+            """
+            SELECT trace_id, span_id, parent_span_id, openinference_span_kind,
+                   scenario, hop_index, repo, tool_name, status, violation_count
+            FROM orchestration_traces
+            WHERE trace_id = ?
+            ORDER BY hop_index ASC
+            """,
+            [trace_id],
+        ).fetchall()
+        return [
+            {
+                "trace_id": str(r[0]),
+                "span_id": str(r[1]),
+                "parent_span_id": str(r[2]),
+                "openinference_span_kind": str(r[3]),
+                "scenario": str(r[4]),
+                "hop_index": int(r[5]),
+                "repo": str(r[6]),
+                "tool_name": str(r[7]),
+                "status": str(r[8]),
+                "violation_count": int(r[9]),
+            }
+            for r in rows
+        ]
 
     def close(self) -> None:
         self._conn.close()
