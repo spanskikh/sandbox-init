@@ -1,6 +1,42 @@
 services:
+  verifier:
+    build: .
+    image: sandbox-init:0.10.1
+    environment:
+      CLUSTER_TOPOLOGY: ${CLUSTER_TOPOLOGY:-container}
+      AUDIT_DB_PATH: ${AUDIT_DB_PATH:-/app/data/audit.duckdb}
+      FASTMCP_SHOW_CLI_BANNER: "false"
+      FASTMCP_LOG_LEVEL: ERROR
+    volumes:
+      - verifier_data:/app/data
+    command:
+      - python
+      - -m
+      - sandbox_init.orchestrator
+      - --scenario
+      - all
+      - --format
+      - summary
+    mem_limit: 1g
+
+  mcp-server:
+    build: .
+    image: sandbox-init:0.10.1
+    profiles: ["mcp"]
+    stdin_open: true
+    environment:
+      CLUSTER_TOPOLOGY: ${CLUSTER_TOPOLOGY:-container}
+      AUDIT_DB_PATH: ${AUDIT_DB_PATH:-/app/data/audit.duckdb}
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5-coder:7b}
+    volumes:
+      - verifier_data:/app/data
+    command: ["python", "-m", "sandbox_init.server"]
+    mem_limit: 1g
+
   pgvector:
     image: pgvector/pgvector:pg16
+    profiles: ["live-cluster"]
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-dev}
@@ -9,25 +45,20 @@ services:
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
-      - ./data/pgvector:/var/lib/postgresql/data
+      - pgvector_data:/var/lib/postgresql/data
     mem_limit: 2g
 
   ollama:
     image: ollama/ollama:latest
+    profiles: ["live-cluster"]
     restart: unless-stopped
     ports:
       - "127.0.0.1:11434:11434"
     volumes:
-      - ./data/ollama:/root/.ollama
+      - ollama_data:/root/.ollama
     mem_limit: 8g
 
-  verifier:
-    build: .
-    image: sandbox-init-verifier:latest
-    pull_policy: never
-    profiles: ["tools"]
-    environment:
-      AUDIT_DB_PATH: /app/data/audit.duckdb
-    volumes:
-      - ./data:/app/data
-    mem_limit: 1g
+volumes:
+  verifier_data:
+  pgvector_data:
+  ollama_data:

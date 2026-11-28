@@ -1,55 +1,58 @@
 # System Architecture & Engineering Decision Records (Level 2)
 
-Unified architecture of the local neuro-symbolic verification cluster (`hippo` + `rhino`), integrating [`sandbox-init`](https://github.com/spanskikh/sandbox-init), [`abstract-ops`](https://github.com/spanskikh/abstract-ops), [`interview-ops`](https://github.com/spanskikh/interview-ops), and [`hostel-ops`](https://github.com/spanskikh/hostel-ops).
+Unified control-plane architecture for `sandbox-init` — supporting both **standalone offline verification (`FEAT-011`)** and the local two-node neuro-symbolic cluster (`hippo` + `rhino`), governed centrally in [`spanskikh/spanskikh`](https://github.com/spanskikh/spanskikh) and integrating [`abstract-ops`](https://github.com/spanskikh/abstract-ops), [`interview-ops`](https://github.com/spanskikh/interview-ops), and [`hostel-ops`](https://github.com/spanskikh/hostel-ops).
 
-## 1. Cross-Node Topology & Docker Layer Hierarchy
-Two Calculate Linux nodes (Intel Core i5-9500, AVX2/FMA, no discrete GPU) separate compute/reasoning from persistence:
+## 1. Execution Topology: Standalone Offline vs. Two-Node Live Cluster
+
+`sandbox-init` runs out of the box in standalone offline mode (using Z3, embedded `DuckDB`, `httpx.MockTransport` test harnesses, and self-contained `FastMCP` `stdio` fallback workers) and scales seamlessly onto two local Linux nodes (`hippo` 24 GiB RAM for compute/reasoning, `rhino` 16 GiB RAM for PostgreSQL persistence) via topology-aware endpoint resolution (`src/sandbox_init/topology.py`):
 
 ```mermaid
 flowchart TB
-    subgraph hippo [Node: hippo — 24 GiB RAM / NVMe / Compute & Reasoning]
-        OLLAMA[Ollama Runtime: qwen2.5-coder:7b & nomic-embed-text]
+    subgraph hippo [Compute & Control Plane: Standalone or hippo 24 GiB RAM]
+        OLLAMA[Ollama Local LLM or Offline MockTransport]
         Z3[Z3 SMT Solver + Pydantic v2 Contracts]
-        DUCK[(DuckDB: Local Telemetry & Audit Logs)]
-        MCP[FastMCP Servers: stdio]
+        DUCK[(DuckDB Audit Store: Per-Path Lock + Dir Bootstrap)]
+        MCP[FastMCP Supervisor & Workers: stdio + W3C trace_id]
     end
-    subgraph tunnel [Encrypted Transport]
+    subgraph tunnel [Optional Encrypted Transport]
         SSH[SSH Local Forward: hippo:15432 -> rhino:127.0.0.1:5432]
     end
-    subgraph rhino [Node: rhino — 16 GiB RAM / Persistence & Vector Store]
+    subgraph rhino [Optional Persistence Node: rhino 16 GiB RAM]
         PG_VEC[(PostgreSQL + pgvector: interview_ops RRF)]
         PG_TX[(PostgreSQL OLTP: hostel_ops Triple Ledger)]
     end
     OLLAMA <-->|Structured JSON / Counterexamples| Z3
-    Z3 -->|SAT / UNSAT Metrics| DUCK
-    Z3 <-->|SQL + Vector Queries| SSH
-    SSH <--> PG_VEC & PG_TX
+    Z3 -->|Thread-Safe SAT / UNSAT Audit| DUCK
     MCP --- Z3
+    MCP -->|Trace-Correlated Hops| DUCK
+    Z3 -.->|Live Cluster Mode Only| SSH
+    SSH -.-> PG_VEC & PG_TX
 ```
 
-**Docker Image Inheritance (`pull_policy: never`):** `sandbox-init-verifier:latest` -> `abstract-ops-auditor:latest` & `interview-ops-rag:latest` -> `hostel-ops-ledger:latest` (~6s incremental builds).
+**Container Packaging (`FEAT-011`):** `Dockerfile` builds directly from public `python:3.12-slim` as non-root `USER appuser` (no private base image or `pull_policy: never` requirement). `docker-compose.yml` executes the offline 5-scenario `sandbox_init.orchestrator` demo by default, while `ollama` and `pgvector` live under the opt-in `live-cluster` profile.
 
 ## 2. Architecture Decision Records (ADR)
-* **ADR-001 (CEGIS + Z3 SMT over LLM-as-a-Judge):** LLM generates JSON proposals (`temperature=0.0`, fixed `seed`), while Z3 proves invariants (`SAT`) or returns minimal counterexamples (`UNSAT`) for iterative self-correction.
-* **ADR-002 (Lightweight Direct Stack):** Async `httpx`, `Pydantic v2` (`model_json_schema()`), `z3-solver`, and `FastMCP` without heavy orchestrators; domain workers stay within `mem_limit: 1g`.
-* **ADR-003 (Hybrid RRF Search):** Combines `nomic-embed-text` (768-d) cosine distance and `ts_rank_cd` (`GIN tsvector`) via Reciprocal Rank Fusion (`k=60`).
-* **ADR-004 (OLTP vs Audit Telemetry Split):** Transactional state lives in PostgreSQL on `rhino`; CEGIS audit metrics live in embedded `DuckDB` (`memory_limit='512MB'`) on `hippo`.
+
+- **ADR-001 (CEGIS + Z3 SMT over Prompt-Only Guardrails):** Probabilistic LLM proposals (`temperature=0.0`, fixed `seed`, JSON Schema grammar decoding) are validated by Z3 linear/Boolean constraints (`SAT`) or rejected with deterministic counterexamples (`UNSAT`) for bounded self-repair.
+- **ADR-002 (Lightweight Direct Stack):** Uses `httpx`, `Pydantic v2`, `z3-solver`, and `FastMCP` over `stdio` without heavy external orchestrators; containers stay within `mem_limit: 1g`.
+- **ADR-003 (Topology-Aware Endpoint Resolution):** `sandbox_init.topology` detects `host` vs. `container` execution automatically and rewrites Docker hostnames (`ollama`, `host.docker.internal`, `/app/data/*`) to host-reachable loopback endpoints and repository paths.
+- **ADR-004 (Thread-Safe Embedded DuckDB Audit Store — `BUG-009`):** `AuditStore` (`src/sandbox_init/store.py`) automatically creates missing parent directories (`Path(db_path).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)`) for file-backed paths, serializes operations with a per-path `threading.Lock`, and retries transient `duckdb.IOException` lock contention with short backoff while keeping `:memory:` stores isolated per instance.
+- **ADR-005 (Cross-Agent W3C TraceContext & Golden Replay):** `sandbox_init.trace` and `sandbox_init.orchestrator` propagate W3C `trace_id`/`span_id`/`parent_span_id` across all 4 `FastMCP` `stdio` hops, persist spans to `DuckDB`, and verify byte-deterministic offline Golden Trace replay.
+- **ADR-006 (Honest Benchmark Separation — `CAPA-014`):** Offline CI suites (`pytest -m "not integration"`) explicitly label `httpx.MockTransport` CEGIS harnesses and offline `FastMCP` workers as deterministic contract/solver benchmarks, distinct from live `Ollama` + `PostgreSQL` runs (`pytest -m integration`).
 
 ## 3. Risk & Control Matrix
 
-| Risk Category | Implemented Mitigation | Residual Risk & Planned Hardening |
+| Risk Category | Implemented Mitigation | Verification Gate |
 | :--- | :--- | :--- |
-| **LLM Hallucinations & Fact Drift** | Z3 enforcement of `claimed_skills <= ssot.skills`, entity/year lock, and zero-sum ledger balance. | **[CR-003]** Deterministic lexical/year entity extraction from `bullet_text` enforced in Z3 gate. |
-| **Z3 Specification Bugs** | Property-based testing via `Hypothesis` (310+ randomized boundary cases against Python oracles). | Expand property generators as new policy predicates are added. |
-| **Out-of-Memory (OOM)** | Formal Z3 RAM budget verification (`sandbox-init`), `mem_limit: 1g`, DuckDB `512MB` cap. | **[CR-001]** `/proc/meminfo` headroom telemetry collector persisted to DuckDB (`node_memory_snapshots`). |
-| **PII & DB Port Exposure** | 100% local inference; `rhino` PostgreSQL bound to loopback behind SSH tunnel. | Manage SSH tunnel (`15432 -> 5432`) via OpenRC/`autossh` for auto-recovery. |
-| **Write Race Conditions (TOCTOU)** | Atomic PostgreSQL transactions on check-in commit and `CLEAN -> DIRTY` transition. | **[CR-004]** PostgreSQL `btree_gist` `EXCLUDE USING gist` constraint on `(bed_id, int4range(check_in_day, check_out_day, '[)'))` + `DIRTY -> CLEAN` housekeeping transition. |
+| **Out-of-Memory (OOM) & Invalid Placement** | Z3 single-node and cross-node (`hippo` 24 GiB / `rhino` 16 GiB) RAM & anti-affinity proofs plus `/proc/meminfo` headroom telemetry (`CR-001`). | `tests/test_verifier.py`, `tests/test_cluster_properties.py` (150 `Hypothesis` cases), `tests/test_telemetry.py`. |
+| **DuckDB Lock Contention & Missing Dir (`BUG-009`)** | Automatic parent directory bootstrap + per-path `threading.Lock` + `duckdb.IOException` retry backoff in `AuditStore`. | `tests/test_bug009_duckdb_concurrency.py` (`ThreadPoolExecutor` stress + retry injection). |
+| **Multi-Agent Handoff & Adversarial Escapes** | 4-hop `FastMCP` `stdio` Supervisor with W3C `trace_id`, short-circuiting on `UNSAT`, Golden Trace replay (`CR-029`), and 25-attack `PyRIT` gate (`CR-030`). | `tests/test_orchestrator.py`, `tests/test_trace_and_replay.py`, `tests/test_redteam_gate.py`, `tests/test_business_uat.py`. |
+| **Supply-Chain & Language/Doc Drift (`CAPA-007`, `CAPA-014`)** | `CycloneDX` PEP 610 `file://` sanitizer (`sandbox_init.sbom`), full-tree `*.md` + `*.py` Cyrillic scanner, duplicate `CHANGELOG.md` header rejection, and secret/path scanner. | `tests/test_sbom_sanitizer.py`, `tests/test_sbom_and_contracts.py`, `tests/test_docs_quality.py`, `tests/test_release_hygiene.py`, `tests/test_release_audit.py`. |
+| **Live LLM Timeout & Schema Drift (`CAPA-006`)** | JSON Schema grammar-constrained decoding (`model_json_schema()`, `temperature=0.0`, `timeout=180.0s`) and `Ollama` warmup preflight (`FEAT-002`). | `tests/test_topology.py` (mocked warmup) & `@pytest.mark.integration` live cluster checks. |
 
-## 4. QA Metrics & Business Outcomes Summary
+## 4. Verification Modes & QA Summary
 
-| Domain | Verified Z3 Invariants | QA & Verification Metrics | Business Outcome |
+| Verification Mode | Execution Scope | External Dependencies | Guarantees |
 | :--- | :--- | :--- | :--- |
-| **`sandbox-init`** | Node RAM budgets, `rhino` anti-affinity, dev headroom `>= 4 GiB` | `8 passed`, 200 `Hypothesis` cases, `0` `mypy --strict` errors | Deterministic cluster capacity planning without OOM or cloud costs |
-| **`abstract-ops`** | Rule reachability, `ALLOW`/`DENY` disjointness, mandatory MFA | `5 passed`, 100% conflict detection, CEGIS convergence in 2 iters | Automated formal compliance auditing of access/underwriting policies |
-| **`interview-ops`** | Company, years, skills `<=` SSOT; explicit skill-gap separation | `4 passed`, hybrid RRF retrieval, CEGIS convergence in 2 iters | Hallucination-free CV tailoring with full local GDPR PII isolation |
-| **`hostel-ops`** | Zero-sum triple-entry balance, disjoint intervals, `CLEAN`-only check-in | `4 passed`, 80 `Hypothesis` cases, atomic `CLEAN -> DIRTY` update | Elimination of overbooking, dirty-room check-ins, and ledger drift |
+| **Mock-Transport & Offline CI Suite (`pytest -m "not integration"`)** | Real Z3 SMT solver, `Hypothesis` property fuzzing, `httpx.MockTransport` CEGIS loop, `ThreadPoolExecutor` DuckDB concurrency, offline `FastMCP` `stdio` supervisor/red-team/UAT, SBOM & hygiene gates. | None (runs in GitHub Actions or standalone Docker). | Deterministic regression safety, `0` `ruff`/`mypy --strict` errors, `0` false `SAT` escapes across 25 adversarial cases. |
+| **Live Cluster Integration (`pytest -m integration`)** | Live `Ollama` (`qwen2.5-coder:7b`) rubric evaluation, `/proc/meminfo` headroom telemetry, and live `rhino` PostgreSQL wire handshake (`127.0.0.1:15432`). | Local `Ollama` daemon + reachable `PostgreSQL` tunnel. | Empirical end-to-end validation of live model availability, host memory headroom, and documentation rubric (`>= 4/5`). |

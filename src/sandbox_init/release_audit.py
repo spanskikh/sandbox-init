@@ -41,9 +41,7 @@ FORBIDDEN_TRACKED_SUFFIXES: tuple[str, ...] = (
     ".stderr",
     ".env",
 )
-CYRILLIC_CHECK_SUFFIXES: frozenset[str] = frozenset(
-    {".md", ".toml", ".yml", ".yaml", ".sh"}
-)
+CYRILLIC_CHECK_SUFFIXES: frozenset[str] = frozenset({".md", ".toml", ".yml", ".yaml", ".sh"})
 
 _HOME_PAT = "/" + "home/" + r"[A-Za-z0-9._-]+/"
 _USERS_PAT = "/" + "Users/" + r"[A-Za-z0-9._-]+/"
@@ -187,10 +185,7 @@ def scan_python_string_literals(
                     code=AuditViolationCode.LONG_STRING_LITERAL,
                     repo=repo_name,
                     file=rel_path,
-                    detail=(
-                        f"Line {start_line}: string literal length "
-                        f"{len(text)} > {max_len}"
-                    ),
+                    detail=(f"Line {start_line}: string literal length {len(text)} > {max_len}"),
                 )
             )
     return violations
@@ -278,9 +273,7 @@ def check_version_parity(
                 code=AuditViolationCode.VERSION_MISMATCH,
                 repo=repo_name,
                 file="pyproject.toml",
-                detail=(
-                    f"Package version {actual!r} != target {target_version!r}"
-                ),
+                detail=(f"Package version {actual!r} != target {target_version!r}"),
             )
         ]
     return []
@@ -314,22 +307,15 @@ def check_governance_sync(
                     code=AuditViolationCode.UNREGISTERED_DEFECT_OR_CAPA,
                     repo="spanskikh",
                     file="docs/DEFECTS_AND_CAPA.md",
-                    detail=(
-                        f"{bug_id} must appear in both Summary Matrix "
-                        "and Detailed Records"
-                    ),
+                    detail=(f"{bug_id} must appear in both Summary Matrix and Detailed Records"),
                 )
             )
 
-    sources: list[tuple[str, str, str]] = [
-        ("spanskikh", "RELEASES.md", releases_text)
-    ]
+    sources: list[tuple[str, str, str]] = [("spanskikh", "RELEASES.md", releases_text)]
     for rdir in repo_dirs:
         clog = rdir / "CHANGELOG.md"
         if clog.is_file():
-            sources.append(
-                (rdir.name, "CHANGELOG.md", clog.read_text(encoding="utf-8"))
-            )
+            sources.append((rdir.name, "CHANGELOG.md", clog.read_text(encoding="utf-8")))
 
     for repo_name, rel_file, content in sources:
         for bug_id in sorted(set(BUG_ID_RE.findall(content))):
@@ -419,27 +405,19 @@ def check_phase_logs(
         if not clean:
             continue
         expected_names = (
-            [clean]
-            if clean.endswith(".log")
-            else [f"{clean}-plan.log", f"{clean}-edit.log"]
+            [clean] if clean.endswith(".log") else [f"{clean}-plan.log", f"{clean}-edit.log"]
         )
         for name in expected_names:
             checked.append(name)
-            candidates = _resolve_phase_log_candidates(
-                projects_root, repo_dirs, name
-            )
-            valid = [
-                c for c in candidates if c.is_file() and c.stat().st_size > 0
-            ]
+            candidates = _resolve_phase_log_candidates(projects_root, repo_dirs, name)
+            valid = [c for c in candidates if c.is_file() and c.stat().st_size > 0]
             if not valid:
                 violations.append(
                     AuditViolation(
                         code=AuditViolationCode.MISSING_PHASE_LOG,
                         repo="cluster",
                         file=f"logs/{name}",
-                        detail=(
-                            f"Missing or empty CAPA-009 phase log: {name}"
-                        ),
+                        detail=(f"Missing or empty CAPA-009 phase log: {name}"),
                     )
                 )
     return checked, violations
@@ -456,12 +434,8 @@ def run_release_audit(
     max_string_len: int = 85,
 ) -> ReleaseAuditReport:
     """Execute pre-release hygiene, CAPA-007..012, and phase-log audits."""
-    base_repo = (
-        DEFAULT_REPO_ROOT if repo_root is None else repo_root
-    ).resolve()
-    resolved_projects = (
-        base_repo.parent if projects_root is None else projects_root
-    ).resolve()
+    base_repo = (DEFAULT_REPO_ROOT if repo_root is None else repo_root).resolve()
+    resolved_projects = (base_repo.parent if projects_root is None else projects_root).resolve()
 
     repo_dirs: list[Path] = []
     if all_repos:
@@ -489,15 +463,11 @@ def run_release_audit(
         total_files += count
         violations.extend(repo_v)
         if target_version is not None:
-            violations.extend(
-                check_version_parity(rdir, rname, target_version)
-            )
+            violations.extend(check_version_parity(rdir, rname, target_version))
 
     violations.extend(check_governance_sync(resolved_projects, repo_dirs))
 
-    checked_logs, log_v = check_phase_logs(
-        resolved_projects, repo_dirs, check_phase_log_specs
-    )
+    checked_logs, log_v = check_phase_logs(resolved_projects, repo_dirs, check_phase_log_specs)
     violations.extend(log_v)
 
     for sbom_file in sbom_paths:

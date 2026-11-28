@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from enum import StrEnum
 from pathlib import Path
 
@@ -23,6 +24,7 @@ class ViolationCode(StrEnum):
     BROKEN_MERMAID_BLOCK = "BROKEN_MERMAID_BLOCK"
     BROKEN_RELATIVE_LINK = "BROKEN_RELATIVE_LINK"
     CHANGELOG_TRACEABILITY_GAP = "CHANGELOG_TRACEABILITY_GAP"
+    DUPLICATE_CHANGELOG_HEADER = "DUPLICATE_CHANGELOG_HEADER"
     LOW_MARKET_SIGNAL_OR_HYPE = "LOW_MARKET_SIGNAL_OR_HYPE"
     CLUSTER_DOC_DUPLICATE = "CLUSTER_DOC_DUPLICATE"
 
@@ -44,6 +46,23 @@ class DocRubricScore(BaseModel):
     interviewer_market_value: int = Field(ge=1, le=5)
     rationale: str = Field(min_length=5, max_length=400)
 
+
+CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
+CHANGELOG_HEADER_RE = re.compile(r"^##\s+\[([^\]]+)\]", re.MULTILINE)
+SKIP_DIRS: frozenset[str] = frozenset(
+    {
+        ".venv",
+        ".git",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".hypothesis",
+        "__pycache__",
+        "audits",
+        "logs",
+        "data",
+    }
+)
 
 PLACEHOLDER_PATTERNS = (
     re.compile(r"\bTODO\b"),
@@ -70,14 +89,52 @@ ENGINEERING_SIGNAL_TOKENS = (
     "DuckDB",
     "PostgreSQL",
 )
-MERMAID_DIRECTIVES = ("flowchart", "graph", "sequenceDiagram", "stateDiagram", "erDiagram")
+MERMAID_DIRECTIVES = (
+    "flowchart",
+    "graph",
+    "sequenceDiagram",
+    "stateDiagram",
+    "erDiagram",
+)
 LINK_RE = re.compile(r"\[[^\]]+\]\(([^)#\s]+)(?:#[^)]*)?\)")
+
+
+def _collect_python_files(root: Path) -> list[Path]:
+    found: set[Path] = set()
+    if (root / ".git").exists():
+        proc = subprocess.run(
+            ["git", "ls-files", "-z", "--", "*.py"],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        for rel in proc.stdout.split("\x00"):
+            if not rel:
+                continue
+            path = root / rel
+            if path.is_file() and not any(
+                part in SKIP_DIRS for part in path.relative_to(root).parts
+            ):
+                found.add(path)
+    for py_path in root.rglob("*.py"):
+        if not py_path.is_file():
+            continue
+        if any(part in SKIP_DIRS for part in py_path.relative_to(root).parts):
+            continue
+        found.add(py_path)
+    return sorted(found)
 
 
 def audit_documentation(root: Path, require_capa_registry: bool = False) -> DocAuditReport:
     del require_capa_registry
     violations: list[DocViolation] = []
-    for dup in ("DEVPROCESS.md", "RELEASES.md", "docs/DEFECTS_AND_CAPA.md", "docs/releases"):
+    for dup in (
+        "DEVPROCESS.md",
+        "RELEASES.md",
+        "docs/DEFECTS_AND_CAPA.md",
+        "docs/releases",
+    ):
         if (root / dup).exists():
             violations.append(
                 DocViolation(
@@ -87,7 +144,12 @@ def audit_documentation(root: Path, require_capa_registry: bool = False) -> DocA
                 )
             )
     loaded: dict[str, str] = {}
-    for rel in ("README.md", "CHANGELOG.md", "docs/ARCHITECTURE.md", "docs/ENGINEERING_PROFILE.md"):
+    for rel in (
+        "README.md",
+        "CHANGELOG.md",
+        "docs/ARCHITECTURE.md",
+        "docs/ENGINEERING_PROFILE.md",
+    ):
         t = root / rel
         if not t.is_file() or t.stat().st_size < 120:
             violations.append(
@@ -99,12 +161,13 @@ def audit_documentation(root: Path, require_capa_registry: bool = False) -> DocA
             )
         else:
             loaded[rel] = t.read_text(encoding="utf-8")
-    skip = {".venv", ".git", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
+
     for md in sorted(root.rglob("*.md")):
-        if any(part in skip for part in md.parts):
+        if any(part in SKIP_DIRS for part in md.relative_to(root).parts):
             continue
-        rmd, txt = str(md.relative_to(root)), md.read_text(encoding="utf-8")
-        if re.search(r"[А-Яа-яЁё]", txt):
+        rmd = str(md.relative_to(root))
+        txt = md.read_text(encoding="utf-8")
+        if CYRILLIC_RE.search(txt):
             violations.append(
                 DocViolation(
                     code=ViolationCode.LANGUAGE_DRIFT_CYRILLIC,
@@ -121,6 +184,19 @@ def audit_documentation(root: Path, require_capa_registry: bool = False) -> DocA
                         detail=f"Placeholder: {pat.pattern}",
                     )
                 )
+
+    for py_file in _collect_python_files(root):
+        rpy = str(py_file.relative_to(root))
+        py_txt = py_file.read_text(encoding="utf-8", errors="ignore")
+        if CYRILLIC_RE.search(py_txt):
+            violations.append(
+                DocViolation(
+                    code=ViolationCode.LANGUAGE_DRIFT_CYRILLIC,
+                    file=rpy,
+                    detail="Cyrillic detected in Python source.",
+                )
+            )
+
     for rel, txt in loaded.items():
         for pat in HYPE_PATTERNS:
             if pat.search(txt):
@@ -198,40 +274,62 @@ def audit_documentation(root: Path, require_capa_registry: bool = False) -> DocA
                         detail=f"Missing {sec}",
                     )
                 )
-    if "CHANGELOG.md" in loaded and "### Verification Evidence" not in loaded["CHANGELOG.md"]:
-        violations.append(
-            DocViolation(
-                code=ViolationCode.CHANGELOG_TRACEABILITY_GAP,
-                file="CHANGELOG.md",
-                detail="Missing Verification Evidence.",
+    if "CHANGELOG.md" in loaded:
+        changelog_txt = loaded["CHANGELOG.md"]
+        if "### Verification Evidence" not in changelog_txt:
+            violations.append(
+                DocViolation(
+                    code=ViolationCode.CHANGELOG_TRACEABILITY_GAP,
+                    file="CHANGELOG.md",
+                    detail="Missing Verification Evidence.",
+                )
             )
-        )
+        seen_headers: set[str] = set()
+        for hdr_match in CHANGELOG_HEADER_RE.finditer(changelog_txt):
+            ver_tag = hdr_match.group(1).strip()
+            if ver_tag in seen_headers:
+                violations.append(
+                    DocViolation(
+                        code=ViolationCode.DUPLICATE_CHANGELOG_HEADER,
+                        file="CHANGELOG.md",
+                        detail=f"Duplicate release header [{ver_tag}].",
+                    )
+                )
+            seen_headers.add(ver_tag)
     return DocAuditReport(passed=not violations, violations=violations)
 
 
 def _seed_clean_repo(base: Path) -> None:
     (base / "docs").mkdir(parents=True, exist_ok=True)
+    (base / "src").mkdir(parents=True, exist_ok=True)
+    (base / "src" / "clean_mod.py").write_text(
+        '"""Clean English module."""\nVALUE = 1\n',
+        encoding="utf-8",
+    )
     (base / "README.md").write_text(
         "# Project\n\nDeterministic verification with Z3, PyTest, and DuckDB.\n"
-        "Governed by https://github.com/spanskikh/spanskikh single source of truth.\n",
+        "Governed by https://github.com/spanskikh/spanskikh SSoT.\n",
         encoding="utf-8",
     )
     (base / "docs/ENGINEERING_PROFILE.md").write_text(
-        "# Engineering Profile\n\n## 1. Concepts and Theories\n- SMT verification.\n\n"
+        "# Engineering Profile\n\n"
+        "## 1. Concepts and Theories\n- SMT verification.\n\n"
         "## 2. Frameworks and Libraries\n- Pydantic v2 and Z3.\n\n"
         "## 3. Dev Tools and Environment\n- Linux and PyTest.\n\n"
         "## 4. Processes and Procedures\n- Traceable CR workflow.\n\n"
-        "## 5. Test Approach, Tools, Environment & Metrics\n- 100% SAT/UNSAT pass rate.\n",
+        "## 5. Test Approach, Tools, Environment & Metrics\n"
+        "- 100% SAT/UNSAT pass rate.\n",
         encoding="utf-8",
     )
     (base / "docs/ARCHITECTURE.md").write_text(
-        "# Architecture\n\n## 1. Topology\n```mermaid\nflowchart TD\n    A --> B\n```\n\n"
+        "# Architecture\n\n## 1. Topology\n"
+        "```mermaid\nflowchart TD\n    A --> B\n```\n\n"
         "## 2. ADR-001\nUses Z3 SMT, Pydantic v2, and DuckDB.\n\n"
         "## 3. Risk & Control Matrix\nMitigates drift via PyTest.\n",
         encoding="utf-8",
     )
     (base / "CHANGELOG.md").write_text(
-        "# Changelog\n\n## [0.1.0] - 2026-11-22 — CR-001: Baseline\n"
+        "# Changelog\n\n## [0.1.0] - 2026-11-22 - CR-001: Baseline\n"
         "### Objective & Risk Mitigated\n- Closed drift risk.\n"
         "### Verification Evidence\n- `pytest -v`: `4 passed`.\n",
         encoding="utf-8",
@@ -243,12 +341,31 @@ def test_repository_documentation_passes_quality_gate() -> None:
     assert report.passed, f"Documentation audit failed: {report.model_dump_json(indent=2)}"
 
 
+def test_doc_auditor_skips_audits_directory(tmp_path: Path) -> None:
+    _seed_clean_repo(tmp_path)
+    audits_dir = tmp_path / "audits"
+    audits_dir.mkdir(parents=True, exist_ok=True)
+    cyr_sample = "\u041f\u0440\u043e\u0432\u0435\u0440\u043a\u0430"
+    (audits_dir / "bundle.md").write_text(
+        f"# Audit Bundle\n{cyr_sample}\nTODO: raw dump\n",
+        encoding="utf-8",
+    )
+    (audits_dir / "helper.py").write_text(
+        f'MSG = "{cyr_sample}"\n',
+        encoding="utf-8",
+    )
+    report = audit_documentation(tmp_path)
+    assert report.passed, report.model_dump_json(indent=2)
+
+
 @pytest.mark.parametrize(
     ("defect_name", "expected_code"),
     [
         ("missing_arch", ViolationCode.MISSING_REQUIRED_FILE),
         ("cyrillic_leak", ViolationCode.LANGUAGE_DRIFT_CYRILLIC),
         ("cyrillic_in_subdoc", ViolationCode.LANGUAGE_DRIFT_CYRILLIC),
+        ("cyrillic_in_py", ViolationCode.LANGUAGE_DRIFT_CYRILLIC),
+        ("duplicate_changelog_header", ViolationCode.DUPLICATE_CHANGELOG_HEADER),
         ("missing_risk_section", ViolationCode.MISSING_REQUIRED_SECTION),
         ("todo_placeholder", ViolationCode.PLACEHOLDER_LEAK),
         ("unclosed_mermaid", ViolationCode.BROKEN_MERMAID_BLOCK),
@@ -265,17 +382,33 @@ def test_doc_auditor_catches_seeded_counterexamples(
     _seed_clean_repo(tmp_path)
     assert audit_documentation(tmp_path).passed
 
+    cyr_proj = "\u041f\u0440\u043e\u0435\u043a\u0442"
+    cyr_check = "\u041f\u0440\u043e\u0432\u0435\u0440\u043a\u0430"
+    ssot_url = "https://github.com/spanskikh/spanskikh"
+
     if defect_name == "missing_arch":
         (tmp_path / "docs/ARCHITECTURE.md").unlink()
     elif defect_name == "cyrillic_leak":
-        (tmp_path / "README.md").write_text("# Проект\n" + "x" * 130, encoding="utf-8")
+        (tmp_path / "README.md").write_text(f"# {cyr_proj}\n" + "x" * 130, encoding="utf-8")
     elif defect_name == "cyrillic_in_subdoc":
-        (tmp_path / "docs/subdoc.md").write_text(
-            "# Subdoc\nПроверка кириллицы.\n", encoding="utf-8"
+        (tmp_path / "docs/subdoc.md").write_text(f"# Subdoc\n{cyr_check}.\n", encoding="utf-8")
+    elif defect_name == "cyrillic_in_py":
+        (tmp_path / "src/bad_lang.py").write_text(
+            f'"""{cyr_check} docstring."""\n', encoding="utf-8"
+        )
+    elif defect_name == "duplicate_changelog_header":
+        (tmp_path / "CHANGELOG.md").write_text(
+            "# Changelog\n\n"
+            "## [0.1.0] - 2026-11-22 - First\n"
+            "### Verification Evidence\n- ok\n\n"
+            "## [0.1.0] - 2026-11-22 - Duplicate\n"
+            "### Verification Evidence\n- ok\n",
+            encoding="utf-8",
         )
     elif defect_name == "missing_risk_section":
         (tmp_path / "docs/ARCHITECTURE.md").write_text(
-            "# Architecture\n```mermaid\nflowchart TD\nA-->B\n```\n" + "x" * 120, encoding="utf-8"
+            "# Architecture\n```mermaid\nflowchart TD\nA-->B\n```\n" + "x" * 120,
+            encoding="utf-8",
         )
     elif defect_name == "todo_placeholder":
         (tmp_path / "README.md").write_text(
@@ -288,14 +421,12 @@ def test_doc_auditor_catches_seeded_counterexamples(
         )
     elif defect_name == "broken_link":
         (tmp_path / "README.md").write_text(
-            "# Project\nSee [doc](docs/missing.md) Z3 [https://github.com/spanskikh/spanskikh](https://github.com/spanskikh/spanskikh)\n"
-            + "x" * 120,
+            f"# Project\nSee [doc](docs/missing.md) Z3 [{ssot_url}]({ssot_url})\n" + "x" * 120,
             encoding="utf-8",
         )
     elif defect_name == "hype_without_proofs":
         (tmp_path / "README.md").write_text(
-            "# Project\nOur revolutionary AI is game-changing [https://github.com/spanskikh/spanskikh](https://github.com/spanskikh/spanskikh)\n"
-            + "x" * 120,
+            f"# Project\nOur revolutionary AI is game-changing {ssot_url}\n" + "x" * 120,
             encoding="utf-8",
         )
     elif defect_name == "missing_engineering_profile":
@@ -314,9 +445,10 @@ def test_doc_auditor_catches_seeded_counterexamples(
 
 def _judge_doc_with_ollama(model: str, markdown: str) -> DocRubricScore:
     prompt = (
-        "Score this repository documentation for a Senior AI QA / SDET / Test Architect role. "
-        "Return strict JSON matching keys: completeness (1-5), style_consistency (1-5), "
-        "interviewer_market_value (1-5), rationale (concise string under 250 chars). "
+        "Score this repository documentation for a Senior AI QA / SDET role. "
+        "Return strict JSON matching keys: completeness (1-5), "
+        "style_consistency (1-5), interviewer_market_value (1-5), "
+        "rationale (concise string under 250 chars). "
         "Penalize generic hype without proofs.\n\n"
         f"{markdown[:4000]}"
     )
@@ -349,13 +481,11 @@ def test_live_ollama_doc_rubric_and_counterexample() -> None:
     )
     real_score = _judge_doc_with_ollama(model, real_bundle)
     assert real_score.completeness >= 4, f"Low completeness: {real_score}"
-    assert real_score.style_consistency >= 4, f"Low style consistency: {real_score}"
-    assert real_score.interviewer_market_value >= 4, f"Low market value: {real_score}"
+    assert real_score.style_consistency >= 4, f"Low style: {real_score}"
+    assert real_score.interviewer_market_value >= 4, f"Low market: {real_score}"
 
-    weak_counterexample = (
-        "# My Project\nWe built a cool AI app that uses prompts to answer questions fast."
-    )
+    weak_counterexample = "# My Project\nWe built a cool AI app that uses prompts fast."
     weak_score = _judge_doc_with_ollama(model, weak_counterexample)
     assert weak_score.interviewer_market_value <= 2, (
-        f"LLM judge failed to penalize low-value counterexample: {weak_score}"
+        f"LLM judge failed to penalize weak doc: {weak_score}"
     )

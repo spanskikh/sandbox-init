@@ -144,17 +144,13 @@ def test_orchestrator_cli_record_and_verify_golden_modes(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     out_file = tmp_path / "cli_golden.json"
-    rc_rec = main(
-        ["--record-golden", str(out_file), "--format", "summary"]
-    )
+    rc_rec = main(["--record-golden", str(out_file), "--format", "summary"])
     assert rc_rec == 0
     rec_out = capsys.readouterr().out.strip()
     assert "[golden-record] scenarios=5 schema=1.0" in rec_out
     assert out_file.is_file()
 
-    rc_ver = main(
-        ["--verify-golden", str(out_file), "--format", "json"]
-    )
+    rc_ver = main(["--verify-golden", str(out_file), "--format", "json"])
     assert rc_ver == 0
     ver_payload = json.loads(capsys.readouterr().out)
     assert ver_payload["passed"] is True

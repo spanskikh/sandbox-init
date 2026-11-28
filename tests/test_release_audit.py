@@ -27,8 +27,7 @@ def _seed_mini_workspace(base: Path, *, version: str = "0.10.0") -> Path:
         encoding="utf-8",
     )
     (spanskikh / "RELEASES.md").write_text(
-        "# Releases\n\n## Release v0.10.0\n"
-        "- Covers CR-028, BUG-001, CAPA-001, and FEAT-001.\n",
+        "# Releases\n\n## Release v0.10.0\n- Covers CR-028, BUG-001, CAPA-001, and FEAT-001.\n",
         encoding="utf-8",
     )
     (spanskikh / "docs" / "DEFECTS_AND_CAPA.md").write_text(

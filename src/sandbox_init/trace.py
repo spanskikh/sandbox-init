@@ -11,9 +11,7 @@ OpenInferenceSpanKind = Literal["AGENT", "TOOL", "CHAIN"]
 
 TRACE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 SPAN_ID_RE = re.compile(r"^[0-9a-f]{16}$")
-TRACEPARENT_RE = re.compile(
-    r"^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$"
-)
+TRACEPARENT_RE = re.compile(r"^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$")
 
 
 def generate_trace_id(seed_key: str | None = None) -> str:
@@ -117,9 +115,7 @@ def build_root_trace_context(
     resolved_trace = (
         validate_trace_id(trace_id)
         if trace_id is not None
-        else generate_trace_id(
-            f"trace:{scenario}" if deterministic else None
-        )
+        else generate_trace_id(f"trace:{scenario}" if deterministic else None)
     )
     root_span = generate_span_id(
         f"root-span:{scenario}:{resolved_trace}" if deterministic else None
@@ -141,11 +137,7 @@ def build_child_hop_context(
     deterministic: bool = False,
 ) -> TraceContext:
     """Create a child TOOL span context linked to the Supervisor root span."""
-    seed = (
-        f"hop:{root.trace_id}:{hop_index}:{repo}:{tool_name}"
-        if deterministic
-        else None
-    )
+    seed = f"hop:{root.trace_id}:{hop_index}:{repo}:{tool_name}" if deterministic else None
     child_span = generate_span_id(seed)
     return TraceContext(
         trace_id=root.trace_id,

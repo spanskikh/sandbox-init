@@ -14,7 +14,7 @@ async def test_cegis_converges_after_z3_counterexample() -> None:
         body = json.loads(request.content.decode())
         calls.append(body)
         if len(calls) == 1:
-            # Шаг 1: LLM нарушает бюджет rhino (10 + 4 + 4 > 16)
+            # Step 1: LLM violates rhino budget (10 + 4 + 4 > 16)
             proposal = {
                 "node": "rhino",
                 "llm_ram_gb": 10,
@@ -23,7 +23,7 @@ async def test_cegis_converges_after_z3_counterexample() -> None:
                 "reserve_gb": 4,
             }
         else:
-            # Шаг 2: после получения counterexample от Z3 LLM снижает llm_ram_gb до 8
+            # Step 2: after Z3 counterexample feedback, LLM lowers llm_ram_gb to 8
             user_msg = body["messages"][-1]["content"]
             assert "Budget exceeded by 2 GiB" in user_msg
             proposal = {

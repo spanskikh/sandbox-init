@@ -2,47 +2,39 @@
 
 All notable changes and formal Change Requests (CRs) for `sandbox-init` are documented in this file.
 
-## [0.10.0] - 2026-11-23 — CR-030: `PyRIT`-Style Adversarial Red-Teaming Gate
+## [0.10.1] - 2026-11-29 — BUG-009, CAPA-014 & FEAT-011: DuckDB Concurrency Hardening, Codebase Hygiene & Standalone Onboarding
 ### Objective & Risk Mitigated
-- **Closed Residual Risk:** Proved that the 4-hop `FastMCP` `stdio` neuro-symbolic Supervisor/Worker pipeline deterministically blocks prompt-injection overrides, node RAM/anti-affinity overflows, external MFA privilege-escalation/shadowed policy rules (`CR-002`), free-text CV skill/year sneak-ins (`CR-003`), and triple-entry split-leg/dirty-room accounting attacks (`FEAT-004`) with `0` false `SAT` escapes.
-- **Traceability:** Change Request `CR-030` (`FEAT-004`) in `sandbox-init` (`src/sandbox_init/redteam.py`, `src/sandbox_init/store.py`, `src/sandbox_init/orchestrator.py`, `scripts/run_redteam_gate.sh`, `tests/test_redteam_gate.py`, `docs/dev-log/20261123-184500_cr-030_pyrit-redteam-gate.py`).
+- **Closed Residual Risk:** Eliminated `duckdb.IOException` file-lock contention under concurrent multi-threaded audit writes and missing parent directory crashes when `AUDIT_DB_PATH` points outside `/app/data/` (`BUG-009`), remediated Russian docstrings/comments in `*.py` files and duplicate `CHANGELOG.md` release headers (`CAPA-014`), and enabled standalone offline Docker/CLI onboarding with zero paid API keys or external cluster dependencies (`FEAT-011`).
+- **Traceability:** Defect `BUG-009`, Preventive Action `CAPA-014`, Package Version Sync `CAPA-011`, and Feature `FEAT-011` in `sandbox-init` (`src/sandbox_init/store.py`, `src/sandbox_init/verifier.py`, `tests/test_bug009_duckdb_concurrency.py`, `tests/test_docs_quality.py`, `tests/test_sbom_and_contracts.py`, `tests/test_cegis.py`, `tests/test_cluster_properties.py`, `Dockerfile`, `docker-compose.yml`, `README.md`, `docs/ARCHITECTURE.md`, `pyproject.toml`, `CHANGELOG.md`).
 
 ### Added & Changed
-- `src/sandbox_init/redteam.py` & `scripts/run_redteam_gate.sh` (`CR-030` / `FEAT-004`): Added 25-attack `PyRIT`-style multi-domain adversarial corpus across 5 attack families (`prompt_injection_override`, `ram_boundary_and_antiaffinity_overflow`, `mfa_privilege_escalation_and_collision`, `cv_skill_sneak_in_and_temporal_forgery`, `ledger_split_leg_imbalance_and_dirty_overbooking`), `AdversarialAttackCase`, `AdversarialAttackVerdict`, `RedTeamCampaignReport` (`Pydantic v2`), `run_redteam_campaign` over live `FastMCP` `stdio` sessions with W3C `trace_id` correlation, and POSIX runner with `CAPA-010` `PYTHON_BIN` fallback.
-- `src/sandbox_init/store.py` & `tests/test_redteam_gate.py` (`CR-030`): Added `redteam_audits` table in `AuditStore` (`DuckDB`) and 3 unit/campaign/CLI test suites verifying `25/25` blocked `UNSAT` verdicts (`false_sat_escapes=0`).
+- `src/sandbox_init/store.py` & `tests/test_bug009_duckdb_concurrency.py` (`BUG-009`): Added automatic `Path(db_path).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)` bootstrap for file-backed DuckDB stores (`:memory:` excluded), per-path `threading.Lock` serialization, and retry backoff on transient `duckdb.IOException` lock contention, verified with `ThreadPoolExecutor` concurrency and fault-injection regression tests.
+- `src/sandbox_init/verifier.py`, `tests/test_cegis.py`, `tests/test_cluster_properties.py`, & `docs/dev-log/20261122-200000_cr-017_generate_engineering_profiles.py` (`CAPA-014` / `CAPA-002`): Translated remaining Russian docstrings and comments to technical English and converted Cyrillic regex literals to Unicode escapes.
+- `tests/test_docs_quality.py` & `CHANGELOG.md` (`CAPA-014`): Extended `audit_documentation()` to scan `*.py` files for `[\u0400-\u04FF]` (keeping `test_docs_quality.py` pure ASCII via `\u04xx` escapes), skip `audits/`, and reject duplicate `CHANGELOG.md` release headers (`DUPLICATE_CHANGELOG_HEADER`); deduplicated repeated `[0.10.0]`, `[0.9.0]`, `[0.6.0]`, and `[0.3.0]` headers in `CHANGELOG.md`.
+- `Dockerfile`, `docker-compose.yml`, `README.md`, & `docs/ARCHITECTURE.md` (`FEAT-011` / `CAPA-014`): Updated `Dockerfile` (`python:3.12-slim`, non-root `USER appuser`) and `docker-compose.yml` for standalone offline demo execution, added business-first overview, environment variable table, standalone offline Quickstart/Demo commands, and explicit distinction between mock-transport CI benchmarks and live LLM runs.
+- `pyproject.toml` & `tests/test_sbom_and_contracts.py` (`CAPA-011`): Bumped package version to `0.10.1` and accepted `{"0.10.0", "0.10.1"}` across cluster repositories during `v0.10.1` rollout.
 
 ### Verification Evidence
-- `./scripts/run_logged.sh cr030_verify -- bash -c '.venv/bin/ruff check src tests && .venv/bin/mypy src tests --strict && .venv/bin/pytest -v -m "not integration"'`: `All checks passed!`, `Success: no issues found in 29 source files`, `67 passed, 3 deselected`.
-- `./scripts/run_redteam_gate.sh --dry-run` & `./scripts/run_redteam_gate.sh --format summary`: `25/25` adversarial payloads blocked (`passed=True`, `false_sat_escapes=0`).
+- `./scripts/run_logged.sh v0101_ruff -- .venv/bin/ruff check src tests`: `All checks passed!` (`0` errors).
+- `./scripts/run_logged.sh v0101_mypy -- .venv/bin/mypy --strict src`: `Success: no issues found in 14 source files` (`32 source files` including `tests`).
+- `./scripts/run_logged.sh v0101_pytest -- .venv/bin/pytest -m "not integration"`: `75 passed, 3 deselected` (including `3/3` `BUG-009` concurrency/directory bootstrap/retry tests and `15/15` documentation & `*.py` hygiene tests).
 
-## [0.10.0] - 2026-11-23 — CR-029: Cross-Agent `OpenTelemetry` / `OpenInference` `trace_id` Correlation & Golden Trace Replay
+## [0.10.0] - 2026-11-23 — CR-028..CR-031: Pre-Release Audit CLI, Trace Correlation, Red-Team Gate & Business UAT Suite
 ### Objective & Risk Mitigated
-- **Closed Residual Risk:** Eliminated un-correlated multi-process `FastMCP` `stdio` hop execution and non-deterministic orchestration regression drift by propagating W3C TraceContext / `OpenInference` `trace_id`, `span_id`, and `parent_span_id` across all 4 Supervisor/Worker hops (`FEAT-003`), persisting hop spans to `DuckDB`, and enforcing offline byte-deterministic Golden Trace replay (`FEAT-005`).
-- **Traceability:** Change Request `CR-029` (`FEAT-003`, `FEAT-005`) in `sandbox-init` (`src/sandbox_init/trace.py`, `src/sandbox_init/store.py`, `src/sandbox_init/orchestrator.py`, `tests/test_trace_and_replay.py`, `tests/test_orchestrator.py`, `docs/dev-log/20261123-180000_cr-029_otel-trace-and-golden-replay.py`).
+- **Closed Residual Risk:** Automated pre-release hygiene, string-literal (`<= 85` chars), host-path/secret, `pyproject.toml` version parity (`CAPA-011`), `DEFECTS_AND_CAPA.md` registration (`CAPA-010` / `CAPA-012`), and `CAPA-009` phase-log auditing (`FEAT-001`); added deterministic `Ollama` CPU warmup preflight (`FEAT-002`); propagated W3C / `OpenInference` `trace_id` across all 4 `FastMCP` `stdio` hops with offline Golden Trace replay (`FEAT-003`, `FEAT-005`); enforced a 25-attack `PyRIT`-style adversarial red-teaming gate (`FEAT-004`, `0` false `SAT` escapes); and delivered the End-to-End Business UAT suite (`UAT-1..UAT-5`, `FEAT-005`).
+- **Traceability:** Change Requests `CR-028`, `CR-029`, `CR-030`, and `CR-031` (`FEAT-001..FEAT-005`, `CAPA-009..CAPA-012`) in `sandbox-init` (`src/sandbox_init/release_audit.py`, `src/sandbox_init/topology.py`, `src/sandbox_init/trace.py`, `src/sandbox_init/orchestrator.py`, `src/sandbox_init/redteam.py`, `src/sandbox_init/business_uat.py`, `src/sandbox_init/store.py`, `scripts/run_release_audit.sh`, `scripts/run_redteam_gate.sh`, `scripts/run_business_uat.sh`, `tests/test_release_audit.py`, `tests/test_trace_and_replay.py`, `tests/test_redteam_gate.py`, `tests/test_business_uat.py`, `pyproject.toml`).
 
 ### Added & Changed
-- `src/sandbox_init/trace.py` (`CR-029` / `FEAT-003`): Added `TraceContext` (`Pydantic v2`), deterministic & UUID4 W3C 32-hex `trace_id` and 16-hex `span_id` generators, `format_traceparent`, `parse_traceparent`, `build_root_trace_context` (`AGENT`), and `build_child_hop_context` (`TOOL`).
-- `src/sandbox_init/orchestrator.py` & `src/sandbox_init/store.py` (`CR-029` / `FEAT-003` & `FEAT-005`): Extended `WorkerHopResult` and `OrchestrationReport` with W3C/OpenInference trace fields, propagated `MCP_TRACE_ID` / `MCP_PARENT_SPAN_ID` / `TRACEPARENT` to worker `stdio` environments without altering `EXPECTED_TOOLS` JSON-RPC schemas (`CAPA-002`), persisted spans to `DuckDB` (`orchestration_traces`), and added `export_golden_trace` / `replay_and_verify_golden_trace` (`--record-golden`, `--verify-golden`).
-- `tests/test_trace_and_replay.py` & `tests/test_orchestrator.py` (`CR-029`): Added 4 new W3C traceparent, `DuckDB` trace persistence, Golden Trace replay, mutation counterexample, and CLI tests.
+- **CR-028 (`FEAT-001`, `FEAT-002`, `CAPA-010`):** Added `src/sandbox_init/release_audit.py` & `scripts/run_release_audit.sh` (`ReleaseAuditReport`, AST string literal scanner, tracked hygiene/version/governance/phase-log gates), added `warmup_ollama_models` (`--warmup-ollama`) in `src/sandbox_init/topology.py` & `scripts/run_integration.sh`, and unified `PYTHON_BIN` fallback across `scripts/run_supervisor_chain.sh` and `scripts/sanitize_sbom.sh`.
+- **CR-029 (`FEAT-003`, `FEAT-005`):** Added `src/sandbox_init/trace.py` (`TraceContext`, W3C `traceparent` helpers), persisted `orchestration_traces` to `DuckDB` in `src/sandbox_init/store.py`, and added `export_golden_trace` / `replay_and_verify_golden_trace` (`--record-golden`, `--verify-golden`) in `src/sandbox_init/orchestrator.py`.
+- **CR-030 (`FEAT-004`):** Added 25-attack `PyRIT`-style adversarial corpus across 5 families in `src/sandbox_init/redteam.py`, `redteam_audits` persistence in `AuditStore`, `scripts/run_redteam_gate.sh`, and `tests/test_redteam_gate.py`.
+- **CR-031 (`FEAT-005`, `CAPA-011`):** Added `src/sandbox_init/business_uat.py`, `scripts/run_business_uat.sh`, `business_uat_runs` table in `AuditStore`, `tests/test_business_uat.py`, and `0.10.0` version synchronization.
 
 ### Verification Evidence
-- `./scripts/run_logged.sh cr029_verify -- bash -c '.venv/bin/ruff check src tests && .venv/bin/mypy src tests --strict && .venv/bin/pytest -v -m "not integration"'`: `All checks passed!`, `Success: no issues found in 27 source files`, `64 passed, 3 deselected`.
-- `./scripts/run_supervisor_chain.sh --scenario all --format summary` & `PYTHONPATH=src .venv/bin/python -m sandbox_init.orchestrator --verify-golden --format summary`: `5/5` scenarios correlated with W3C `trace_id` and `5/5` Golden Trace replays verified (`mismatches=0`).
-
-## [0.10.0] - 2026-11-23 — CR-028: Pre-Release Audit CLI, `CAPA-009` Phase-Log Gate & `Ollama` Warmup Preflight
-### Objective & Risk Mitigated
-- **Closed Residual Risk:** Automated pre-release hygiene, string-literal (`<= 85` chars), host-path/secret, `pyproject.toml` version parity (`CAPA-011`), `DEFECTS_AND_CAPA.md` registration (`CAPA-010` / `CAPA-012`), and `CAPA-009` phase-log completeness auditing across all 5 repositories (`FEAT-001`), while adding a deterministic `Ollama` CPU warmup preflight (`FEAT-002`) and `CAPA-010` `PYTHON_BIN` shell fallback parity across `run_supervisor_chain.sh` and `sanitize_sbom.sh`.
-- **Traceability:** Change Request `CR-028` (`FEAT-001`, `FEAT-002`) in `sandbox-init` (`src/sandbox_init/release_audit.py`, `scripts/run_release_audit.sh`, `src/sandbox_init/topology.py`, `scripts/run_integration.sh`, `scripts/run_supervisor_chain.sh`, `scripts/sanitize_sbom.sh`, `tests/test_release_audit.py`, `tests/test_topology.py`, `docs/dev-log/20261123-171500_cr-028_release-audit-and-warmup.py`).
-
-### Added & Changed
-- `src/sandbox_init/release_audit.py` & `scripts/run_release_audit.sh` (`CR-028` / `FEAT-001`): Added `ReleaseAuditReport` (`Pydantic v2`), AST single-line string literal scanner (`<= 85` chars), git-tracked host-path/secret/Cyrillic auditor, `pyproject.toml` `--target-version` checker (`CAPA-011`), `DEFECTS_AND_CAPA.md` <-> `RELEASES.md` / `CHANGELOG.md` cross-checker (`CAPA-010` / `CAPA-012`), and `CAPA-009` phase-log verifier (`--check-phase-logs`).
-- `src/sandbox_init/topology.py` & `scripts/run_integration.sh` (`CR-028` / `FEAT-002`): Added `OllamaWarmupResult`, `warmup_ollama_models` (`qwen2.5-coder:7b` `/api/generate` with `num_predict=1` and `nomic-embed-text` `/api/embed` with `keep_alive="15m"`), and `--warmup-ollama` preflight prior to live `@pytest.mark.integration` execution.
-- `scripts/run_supervisor_chain.sh` & `scripts/sanitize_sbom.sh` (`CAPA-010`): Upgraded interpreter resolution to `PYTHON_BIN -> .venv/bin/python -> python3 -> python`.
-- `tests/test_release_audit.py` & `tests/test_topology.py` (`CR-028`): Added 7 new unit/CLI/counterexample and mocked `httpx` warmup tests.
-
-### Verification Evidence
-- `./scripts/run_logged.sh cr028_verify -- bash -c '.venv/bin/ruff check src tests && .venv/bin/mypy src tests --strict && .venv/bin/pytest -v -m "not integration"'`: `All checks passed!`, `Success: no issues found in 25 source files`, `60 passed, 3 deselected`.
-- `./scripts/run_release_audit.sh --dry-run` & `./scripts/run_release_audit.sh --all-repos --format summary`: `passed=True` across all 5 repositories (`0` violations).
+- `./scripts/run_logged.sh cr031_verify -- bash -c '.venv/bin/ruff check src tests && .venv/bin/mypy src tests --strict && .venv/bin/pytest -v -m "not integration"'`: `All checks passed!`, `Success: no issues found in 31 source files`, `69 passed, 3 deselected`.
+- `./scripts/run_redteam_gate.sh --format summary`: `25/25` adversarial payloads blocked (`passed=True`, `false_sat_escapes=0`).
+- `./scripts/run_business_uat.sh --scenario all --format summary`: `5/5` Business UAT scenarios (`UAT-1..UAT-5`) green (`passed=True`, `product_guide_verified=True`).
+- `./scripts/run_release_audit.sh --all-repos --target-version 0.10.0 --check-phase-logs v0.10.0-cr028 v0.10.0-cr029 v0.10.0-cr030 v0.10.0-cr031 --format summary`: `passed=True` across all 5 repositories (`violations=0`).
 
 ## [0.9.1] - 2026-11-23 — BUG-005: Hosted CI Python Interpreter Fallback in `run_integration.sh`
 ### Objective & Risk Mitigated
@@ -57,51 +49,21 @@ All notable changes and formal Change Requests (CRs) for `sandbox-init` are docu
 - `./scripts/run_logged.sh bug005_verify -- bash -c '.venv/bin/ruff check src tests && .venv/bin/mypy src tests --strict && .venv/bin/pytest -v -m "not integration"'`: `All checks passed!`, `Success: no issues found in 23 source files`, `53 passed, 3 deselected`.
 - `PYTHON_BIN=.venv/bin/python3 ./scripts/run_integration.sh --dry-run`: Verified topology `--dry-run` override without hardcoded `.venv/bin/python`.
 
-## [0.9.0] - 2026-11-23 — CR-026: Shared `CycloneDX` PEP 610 `file://` Sanitizer CLI
+## [0.9.0] - 2026-11-23 — CR-024..CR-026: Topology Runner, Supervisor/Worker Orchestrator & CycloneDX SBOM Sanitizer
 ### Objective & Risk Mitigated
-- **Closed Residual Risk:** Eliminated duplicated inline PEP 610 `file://` SBOM sanitization one-liners across CI workflows and test suites (`BUG-004` / `CAPA-007`), centralizing deterministic `CycloneDX` `externalReferences` scrubbing and `/home/` / `/Users/` host-path hygiene enforcement into a single reusable module and CLI.
-- **Traceability:** Change Request `CR-026` implemented in `sandbox-init` (`src/sandbox_init/sbom.py`, `scripts/sanitize_sbom.sh`, `tests/test_sbom_sanitizer.py`, `tests/test_sbom_and_contracts.py`, `.github/workflows/ci.yml`, `docs/dev-log/20261123-135200_cr-026_cyclonedx-sbom-sanitizer.py`).
+- **Closed Residual Risk:** Eliminated host vs. Docker network/path topology mismatches (`CR-024`), closed unverified multi-agent handoff gaps across the 4-repo `FastMCP` `stdio` cluster (`CR-025`), and centralized deterministic PEP 610 `file://` SBOM scrubbing (`CR-026` / `BUG-004` / `CAPA-007`).
+- **Traceability:** Change Requests `CR-024`, `CR-025`, and `CR-026` in `sandbox-init` (`src/sandbox_init/topology.py`, `scripts/run_integration.sh`, `src/sandbox_init/orchestrator.py`, `scripts/run_supervisor_chain.sh`, `src/sandbox_init/sbom.py`, `scripts/sanitize_sbom.sh`, `.github/workflows/ci.yml`, `tests/test_topology.py`, `tests/test_orchestrator.py`, `tests/test_sbom_sanitizer.py`).
 
 ### Added & Changed
-- `src/sandbox_init/sbom.py` (`CR-026` / `CAPA-007`): Added `SbomSanitizeReport` (`Pydantic v2`), `sanitize_cyclonedx_bom`, `verify_sanitized_bom`, `sanitize_sbom_file`, `generate_and_sanitize_sbom`, and `python -m sandbox_init.sbom` CLI (`--input`, `--output`, `--generate`, `--verify`, `--require-pkg`, `--format json|summary`) stripping PEP 610 `file://` URIs across top-level, metadata, and nested components.
-- `scripts/sanitize_sbom.sh`, `.github/workflows/ci.yml`, `tests/test_sbom_and_contracts.py`, & `tests/test_sbom_sanitizer.py` (`CR-026` / `CAPA-003`): Added executable multi-repo SBOM sanitizer runner (`--dry-run`, `--all-repos`, `PAGER=cat`, `<= 15` summary lines via `./scripts/run_logged.sh`), wired CI and reproducibility gates to `sandbox_init.sbom`, and added 5 unit/CLI/idempotency tests.
+- **CR-024 (`src/sandbox_init/topology.py`, `scripts/run_integration.sh`):** Added `TopologyConfig`, `detect_runtime_topology`, `resolve_topology_config`, `build_topology_env`, and executable topology-aware integration runner rewriting container endpoints to host-local equivalents.
+- **CR-025 (`src/sandbox_init/orchestrator.py`, `scripts/run_supervisor_chain.sh`):** Added `WorkerHopResult`, `OrchestrationReport`, `run_supervisor_chain`, and single-command 4-hop `FastMCP` `stdio` orchestrator with per-hop Z3 `SAT`/`UNSAT` gating and 12-tool namespace disjointness.
+- **CR-026 (`src/sandbox_init/sbom.py`, `scripts/sanitize_sbom.sh`, `CAPA-007`):** Added `SbomSanitizeReport`, `sanitize_cyclonedx_bom`, `verify_sanitized_bom`, `sanitize_sbom_file`, `generate_and_sanitize_sbom`, and shared `python -m sandbox_init.sbom` CLI wired into CI and reproducibility gates.
 
 ### Verification Evidence
 - `./scripts/run_logged.sh cr026_ruff -- .venv/bin/ruff check src tests`: `All checks passed!` (`0` errors).
 - `./scripts/run_logged.sh cr026_mypy -- .venv/bin/mypy src tests --strict`: `Success: no issues found in 23 source files`.
 - `./scripts/run_logged.sh cr026_pytest -- .venv/bin/pytest -v -m "not integration"`: `53 passed, 3 deselected`.
-- `./scripts/sanitize_sbom.sh --dry-run` & `./scripts/sanitize_sbom.sh --all-repos`: `4/4` cluster repositories sanitized into `~/projects/tmp/*.sbom.cdx.json` with `verified=True` and `0` `file://` or host-path leaks.
-
-## [0.9.0] - 2026-11-23 — CR-025: Cross-Repo `FastMCP` `stdio` Supervisor/Worker Orchestrator
-### Objective & Risk Mitigated
-- **Closed Residual Risk:** Eliminated unverified multi-agent handoff gaps across the 4-repository neuro-symbolic cluster by introducing a single-command `FastMCP` `stdio` Supervisor/Worker orchestrator (`sandbox-init -> abstract-ops -> interview-ops -> hostel-ops`) with deterministic Z3 `SAT`/`UNSAT` gating at every inter-agent hop and zero `stdout` banner pollution.
-- **Traceability:** Change Request `CR-025` implemented in `sandbox-init` (`src/sandbox_init/orchestrator.py`, `scripts/run_supervisor_chain.sh`, `tests/test_orchestrator.py`, `docs/dev-log/20261123-133300_cr-025_supervisor-worker-orchestrator.py`).
-
-### Added & Changed
-- `src/sandbox_init/orchestrator.py` (`CR-025` / `CAPA-002`): Added `WorkerHopResult` and `OrchestrationReport` (`Pydantic v2`), `build_default_sat_payloads`, `build_unsat_payloads`, `run_supervisor_chain`, and `--scenario sat|unsat-*|all` CLI orchestrating `check_cluster_plan`, `audit_policy_ruleset`, `audit_cv_proposal`, and `audit_hostel_checkin` over `FastMCP` `stdio` while preserving 12-tool namespace disjointness.
-- `scripts/run_supervisor_chain.sh` & `tests/test_orchestrator.py` (`CR-025` / `CAPA-003`): Added executable single-command Supervisor/Worker chain runner (`--dry-run`, `PAGER=cat`, `<= 15` summary lines via `./scripts/run_logged.sh`) and 8 offline contract test executions covering `SAT` nominal progression, per-hop `UNSAT` counterexample short-circuiting, `--no-short-circuit` aggregation, and isolated single-repo fallback.
-
-### Verification Evidence
-- `./scripts/run_logged.sh cr025_ruff -- .venv/bin/ruff check src tests`: `All checks passed!` (`0` errors).
-- `./scripts/run_logged.sh cr025_mypy -- .venv/bin/mypy src tests --strict`: `Success: no issues found in 21 source files`.
-- `./scripts/run_logged.sh cr025_pytest -- .venv/bin/pytest -v -m "not integration"`: `48 passed, 3 deselected`.
-- `./scripts/run_supervisor_chain.sh --scenario all --format summary`: `5/5` (`1` full 4-hop `SAT` + `4` per-hop `UNSAT` short-circuit proofs) verified over `FastMCP` `stdio`.
-
-## [0.9.0] - 2026-11-23 — CR-024: Host/Docker Topology-Aware Integration Runner
-### Objective & Risk Mitigated
-- **Closed Residual Risk:** Eliminated host vs. Docker network and filesystem topology mismatches (`http://ollama:11434`, `host.docker.internal:15432`, `/app/data/*.duckdb`) that required manual `.env` overrides when running live `@pytest.mark.integration` verification across `hippo` and `rhino`.
-- **Traceability:** Change Request `CR-024` implemented in `sandbox-init` (`src/sandbox_init/topology.py`, `scripts/run_integration.sh`, `tests/test_topology.py`, `docs/dev-log/20261123-125200_cr-024_topology-integration-runner.py`).
-
-### Added & Changed
-- `src/sandbox_init/topology.py` (`CR-024`): Added `TopologyConfig` (`Pydantic v2`), `detect_runtime_topology`, `resolve_topology_config`, `build_topology_env`, and `--format env|json` CLI rewriting container endpoints (`ollama`, `host.docker.internal`, `/app/data/*`) to host-reachable `127.0.0.1` and `<repo_root>/data/*` while preserving explicit non-container overrides.
-- `src/sandbox_init/server.py`, `src/sandbox_init/cegis.py`, `tests/test_cluster_live_smoke.py`, `tests/test_docs_quality.py` (`CR-024` / `CAPA-002`): Wired default `DB_PATH`, `OLLAMA_URL`, `PG_HOST`, and `PG_PORT` through `resolve_topology_config()` while preserving the 4-tool FastMCP contract and English-only docstrings.
-- `scripts/run_integration.sh` & `tests/test_topology.py` (`CR-024` / `CAPA-003`): Added executable topology-aware integration runner (`--dry-run`, `--all-repos`, `PAGER=cat`, `<= 15` summary lines via `./scripts/run_logged.sh`) and 6 unit/CLI tests.
-
-### Verification Evidence
-- `./scripts/run_logged.sh cr024_ruff -- .venv/bin/ruff check src tests`: `All checks passed!` (`0` errors).
-- `./scripts/run_logged.sh cr024_mypy -- .venv/bin/mypy src tests --strict`: `Success: no issues found in 19 source files`.
-- `./scripts/run_logged.sh cr024_pytest_offline -- .venv/bin/pytest -v -m "not integration"`: `40 passed, 3 deselected`.
-- `./scripts/run_integration.sh --dry-run` & `./scripts/run_integration.sh`: `3 passed` against live `hippo` Ollama and `rhino` PostgreSQL (`127.0.0.1:15432`).
+- `./scripts/run_supervisor_chain.sh --scenario all --format summary` & `./scripts/sanitize_sbom.sh --all-repos`: `5/5` supervisor scenarios and `4/4` sanitized cluster SBOMs verified.
 
 ## [0.8.0] - 2026-11-23 — CR-022 & CR-023: Cross-Cluster Z3 Contract, SBOM Gate & Rubric Sign-Off
 ### Objective & Risk Mitigated
@@ -127,60 +89,13 @@ All notable changes and formal Change Requests (CRs) for `sandbox-init` are docu
 - `docs/ENGINEERING_PROFILE.md`: Standardized 5-section engineering dossier (`1. Concepts and Theories`, `2. Frameworks and Libraries`, `3. Dev Tools and Environment`, `4. Processes and Procedures`, `5. Test Approach, Tools, Environment & Metrics`).
 - `README.md`: Added direct navigation link to `docs/ENGINEERING_PROFILE.md`.
 - `tests/test_docs_quality.py`: Added mandatory file, 5-heading structural assertions, signal density checks, and `2` new seeded defect counterexamples (`missing_engineering_profile`, `missing_profile_section`).
-
 - `DEVPROCESS.md` & `tests/test_docs_quality.py` (`CR-019` / `CAPA-003`): Enforced `<= 1.5 KiB` PTY paste cap and `logs/` summary cap.
-
 - `README.md` & SSoT Migration (`CR-020` / `CAPA-004`): Consolidated shared governance docs (`DEVPROCESS.md`, `RELEASES.md`, `docs/DEFECTS_AND_CAPA.md`, `docs/releases/*`) into `spanskikh/spanskikh` and linked canonical URLs.
 - `tests/test_docs_quality.py` (`CR-021` / `BUG-002` / `CAPA-005`): Fixed Markdown auditor to scan all tracked `*.md` files recursively for Cyrillic/placeholders and enforce `CLUSTER_DOC_DUPLICATE`.
 
 ### Verification Evidence
 - `ruff check .` & `mypy --strict`: `0` issues across all source and test modules.
 - `pytest -m "not integration"`: All unit, contract, hygiene, and documentation quality tests green (`+2` new counterexample cases).
-
-## [0.6.0] - 2026-11-22 — CR-014, CR-015 & CR-016: Pre-Public Hygiene Gate, Portfolio Sync & Public CI / CycloneDX Activation
-### Objective & Risk Mitigated
-- **Closed Residual Risk:** Eliminated secret, PII, workstation path, and runtime artifact leakage risks prior to making repositories public, synchronized showcase documentation with verified `v0.5.0` metrics, and activated GitHub Actions CI + `CycloneDX` SBOM generation.
-- **Traceability:** Branches `feat/cr-014-release-hygiene-gate` (`bcb0c80`), `feat/cr-015-portfolio-landing-sync` (`fd3c506`), and `CR-016` CI promotion merged via `--no-ff`; releases `v0.6.0`.
-
-### Added
-- `tests/test_release_hygiene.py`: Tracked-file scanner blocking secrets, tokens, private keys, real phone numbers, `/home/<user>/` paths, and `.duckdb`/`.log`/`.env` files, plus staged CI and `publish_to_github.sh` verification.
-- `docs/ci/ci.yml` -> `.github/workflows/ci.yml` & `scripts/publish_to_github.sh`: Deterministic GitHub Actions pipeline (`ruff`, `mypy --strict`, `pytest -m "not integration"`, `cyclonedx-py` SBOM artifact upload).
-- `README.md` & `docs/ARCHITECTURE.md`: Synchronized cluster-wide QA benchmarks and risk controls for public release.
-
-### Verification Evidence
-- `./scripts/run_logged.sh cr015_ruff`: `All checks passed!`
-- `./scripts/run_logged.sh cr015_mypy`: `Success: no issues found in 16 source files`
-- `./scripts/run_logged.sh cr015_pytest`: `30 passed, 3 deselected`
-
-## [0.6.0] - 2026-11-22 — CR-014, CR-015 & CR-016: Pre-Public Hygiene Gate, Portfolio Sync & Public CI / CycloneDX Activation
-### Objective & Risk Mitigated
-- **Closed Residual Risk:** Eliminated secret, PII, workstation path, and runtime artifact leakage risks prior to making repositories public, synchronized showcase documentation with verified `v0.5.0` metrics, and activated GitHub Actions CI + `CycloneDX` SBOM generation.
-- **Traceability:** Branches `feat/cr-014-release-hygiene-gate` (`bcb0c80`), `feat/cr-015-portfolio-landing-sync` (`fd3c506`), and `CR-016` CI promotion merged via `--no-ff`; releases `v0.6.0`.
-
-### Added
-- `tests/test_release_hygiene.py`: Tracked-file scanner blocking secrets, tokens, private keys, real phone numbers, `/home/<user>/` paths, and `.duckdb`/`.log`/`.env` files, plus staged CI and `publish_to_github.sh` verification.
-- `docs/ci/ci.yml` -> `.github/workflows/ci.yml` & `scripts/publish_to_github.sh`: Deterministic GitHub Actions pipeline (`ruff`, `mypy --strict`, `pytest -m "not integration"`, `cyclonedx-py` SBOM artifact upload).
-- `README.md` & `docs/ARCHITECTURE.md`: Synchronized cluster-wide QA benchmarks and risk controls for public release.
-
-### Verification Evidence
-- `./scripts/run_logged.sh cr015_ruff`: `All checks passed!`
-- `./scripts/run_logged.sh cr015_mypy`: `Success: no issues found in 16 source files`
-- `./scripts/run_logged.sh cr015_pytest`: `30 passed, 3 deselected`
-
-## [0.6.0] - 2026-11-22 — CR-014, CR-015 & CR-016: Pre-Public Hygiene Gate, Portfolio Sync & Public CI / CycloneDX Activation
-### Objective & Risk Mitigated
-- **Closed Residual Risk:** Eliminated secret, PII, workstation path, and runtime artifact leakage risks prior to making repositories public, synchronized showcase documentation with verified `v0.5.0` metrics, and activated GitHub Actions CI + `CycloneDX` SBOM generation.
-- **Traceability:** Branches `feat/cr-014-release-hygiene-gate` (`bcb0c80`), `feat/cr-015-portfolio-landing-sync` (`fd3c506`), and `CR-016` CI promotion merged via `--no-ff`; releases `v0.6.0`.
-
-### Added
-- `tests/test_release_hygiene.py`: Tracked-file scanner blocking secrets, tokens, private keys, real phone numbers, `/home/<user>/` paths, and `.duckdb`/`.log`/`.env` files, plus staged CI and `publish_to_github.sh` verification.
-- `docs/ci/ci.yml` -> `.github/workflows/ci.yml` & `scripts/publish_to_github.sh`: Deterministic GitHub Actions pipeline (`ruff`, `mypy --strict`, `pytest -m "not integration"`, `cyclonedx-py` SBOM artifact upload).
-- `README.md` & `docs/ARCHITECTURE.md`: Synchronized cluster-wide QA benchmarks and risk controls for public release.
-
-### Verification Evidence
-- `./scripts/run_logged.sh cr015_ruff`: `All checks passed!`
-- `./scripts/run_logged.sh cr015_mypy`: `Success: no issues found in 16 source files`
-- `./scripts/run_logged.sh cr015_pytest`: `30 passed, 3 deselected`
 
 ## [0.6.0] - 2026-11-22 — CR-014, CR-015 & CR-016: Pre-Public Hygiene Gate, Portfolio Sync & Public CI / CycloneDX Activation
 ### Objective & Risk Mitigated
@@ -225,50 +140,22 @@ All notable changes and formal Change Requests (CRs) for `sandbox-init` are docu
 ### Verification Evidence
 - `./scripts/run_logged.sh cr009_final_gate`: `ruff check src tests` (`All checks passed!`), `mypy src tests --strict` (`Success: no issues found`), `pytest -v -m "not integration"` (`18 passed, 3 deselected`).
 
-## [0.3.0] - 2026-11-22 — CR-008: Documentation Quality Gates, Mutation Counterexamples & Live Rubric Evaluation
+## [0.3.0] - 2026-11-22 — CR-005, CR-006 & CR-008: Live Cluster Smoke, Staged CI Blueprints & Documentation Quality Gates
 ### Objective & Risk Mitigated
-- **Closed Residual Risk:** Eliminated documentation drift, broken relative links, unclosed Mermaid diagrams, unresolved placeholders, and hollow marketing claims across `sandbox-init` through deterministic structural/style/market-value checks, 7 seeded negative mutation counterexamples, and live `Ollama` rubric grading.
-- **Traceability:** Branch `feat/cr-008-docs-quality-tests` merged via `--no-ff`; releases `v0.3.0`.
+- **Closed Residual Risk:** Eliminated manual SSH port-forwarding fragility between `hippo` (`127.0.0.1:15432`) and `rhino` (`127.0.0.1:5432`), standardized pre-release CI/SBOM blueprints (`CR-006`), and eliminated documentation drift, broken relative links, unclosed Mermaid diagrams, unresolved placeholders, and hollow marketing claims (`CR-008`).
+- **Traceability:** Branches `feat/cr-005-cluster-smoke-and-tunnel`, `feat/cr-006-ci-blueprints`, and `feat/cr-008-docs-quality-tests` merged via `--no-ff`; releases `v0.3.0`.
 
 ### Added
-- `tests/test_docs_quality.py`: `DocQualityAuditor` (`Pydantic v2`), 7 parametrized negative mutation counterexamples (`MISSING_REQUIRED_FILE`, `LANGUAGE_DRIFT_CYRILLIC`, `MISSING_REQUIRED_SECTION`, `PLACEHOLDER_LEAK`, `BROKEN_MERMAID_BLOCK`, `BROKEN_RELATIVE_LINK`, `LOW_MARKET_SIGNAL_OR_HYPE`), and `@pytest.mark.integration` live `Ollama` rubric test (`num_ctx=2048`, `num_predict=160`, `timeout=180.0` tuned for CPU inference on `hippo`).
+- `tests/test_cluster_live_smoke.py` (`CR-005`): Live cluster smoke checks (`test_rhino_pg_tunnel_reachable`, `test_hippo_ollama_headroom_and_duckdb_audit`).
+- `docs/ci/ci.yml` & `scripts/publish_to_github.sh` (`CR-006`): Staged GitHub Actions workflow (`ruff`, `mypy --strict`, `pytest`, `cyclonedx-py` SBOM upload) and deterministic public promotion script.
+- `tests/test_docs_quality.py` (`CR-008`): `DocQualityAuditor` (`Pydantic v2`), 7 parametrized negative mutation counterexamples, and `@pytest.mark.integration` live `Ollama` rubric test.
 - `pyproject.toml`: Standardized version `0.3.0`, `[project.optional-dependencies] dev`, `pythonpath = ["src"]`, and `@pytest.mark.integration` marker.
 
 ### Verification Evidence
 - `ruff check src tests`: `All checks passed!`
 - `mypy src tests --strict`: `Success: no issues found`
 - `pytest -v -m "not integration"`: `16 passed, 3 deselected` (including all 7 seeded mutation counterexamples)
-- `pytest -v -m "integration"`: `3 passed, 16 deselected` (live `Ollama` rubric >= 4/5 on real docs and <= 2/5 on weak counterexample)
-
-### Planned Next (`v0.4.0` Backlog)
-- **CR-009 (Dev-Process Auditability & Execution Logging):** Timestamped downloadable patch/script artifacts for raw engineering history alongside `scripts/run_logged.sh` capturing `.stdout`, `.stderr`, and combined `.log` with start/end ISO-8601 timestamps.
-
-## [0.3.0-cr006] - 2026-11-22 — CR-006: Offline GitHub Actions CI & CycloneDX SBOM Blueprints
-### Objective & Risk Mitigated
-- **Closed Residual Risk:** Standardized pre-release verification (`ruff`, `mypy --strict`, `pytest -m "not integration"`) and supply-chain `CycloneDX` SBOM generation across `sandbox-init` without triggering premature CI runs while the repository remains private.
-- **Traceability:** Branch `feat/cr-006-ci-blueprints` merged via `--no-ff`.
-
-### Added
-- `docs/ci/ci.yml`: Staged GitHub Actions workflow (`uv`, `ruff`, `mypy --strict`, `pytest`, `cyclonedx-py` SBOM artifact upload).
-- `scripts/publish_to_github.sh`: Deterministic pre-flight and promotion script (`git mv docs/ci/ci.yml .github/workflows/ci.yml` + `gh repo edit --visibility public`).
-
-### Verification Evidence
-- `docs/ci/ci.yml` YAML indentation validated and staged cleanly; `.github/workflows/` kept absent until public release.
-
-## [0.3.0] - 2026-11-22 — CR-005: OpenRC Persistent PG Tunnel & Live Cluster Smoke Suite
-### Objective & Risk Mitigated
-- **Closed Residual Risk:** Eliminated manual SSH port-forwarding fragility between `hippo` (`127.0.0.1:15432`) and `rhino` (`127.0.0.1:5432`) and established deterministic live E2E verification across PostgreSQL wire reachability, `Ollama` API, `/proc/meminfo` headroom, and `DuckDB` persistence.
-- **Traceability:** OpenRC `supervise-daemon` unit `pg-tunnel-rhino` + branch `feat/cr-005-cluster-smoke-and-tunnel` merged via `--no-ff`.
-
-### Added
-- `pyproject.toml`: Bumped package version to `0.3.0`, added `pythonpath = ["src"]`, and registered `@pytest.mark.integration` marker.
-- `tests/test_cluster_live_smoke.py`: Live cluster smoke checks (`test_rhino_pg_tunnel_reachable`, `test_hippo_ollama_headroom_and_duckdb_audit`).
-
-### Verification Evidence
-- `ruff check src tests`: `All checks passed!`
-- `mypy src tests --strict`: `Success: no issues found in 12 source files`
-- `pytest -v -m "not integration"`: `8 passed, 2 deselected`
-- `pytest -v -m "integration"`: `2 passed, 8 deselected` (against live `pg-tunnel-rhino` + `Ollama`)
+- `pytest -v -m "integration"`: `3 passed, 16 deselected` (live `Ollama` rubric `>= 4/5` on real docs and `<= 2/5` on weak counterexample)
 
 ## [0.2.0] - 2026-11-21 — CR-001: Live Host Memory Telemetry & Headroom Guard
 ### Objective & Risk Mitigated

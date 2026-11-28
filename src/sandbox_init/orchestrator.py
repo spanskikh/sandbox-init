@@ -206,25 +206,74 @@ _FALLBACK_WORKER_SHIM = textwrap.dedent(
     mcp = FastMCP(f"{repo}-fallback")
 
     if repo == "abstract-ops":
+        import z3 as _z3
+
+        def _compile_rule(rule: dict[str, Any], env: dict[str, Any]) -> Any:
+            clauses = []
+            for cond in rule.get("conditions", []):
+                var = env[cond["field"]]
+                op = cond["op"]
+                val = cond["value"]
+                if op == "==":
+                    clauses.append(var == val)
+                elif op == "!=":
+                    clauses.append(var != val)
+                elif op == "<":
+                    clauses.append(var < val)
+                elif op == "<=":
+                    clauses.append(var <= val)
+                elif op == ">":
+                    clauses.append(var > val)
+                elif op == ">=":
+                    clauses.append(var >= val)
+            return _z3.And(*clauses) if clauses else _z3.BoolVal(True)
+
         @mcp.tool()
         def audit_policy_ruleset(ruleset_json: dict[str, Any]) -> dict[str, Any]:
             rules = ruleset_json.get("rules", [])
+            env: dict[str, Any] = {
+                "clearance_level": _z3.Int("clearance_level"),
+                "is_external": _z3.Bool("is_external"),
+                "amount": _z3.Int("amount"),
+                "mfa_verified": _z3.Bool("mfa_verified"),
+            }
+            dom = [
+                env["clearance_level"] >= 1,
+                env["clearance_level"] <= 5,
+                env["amount"] >= 0,
+                env["amount"] <= 1_000_000,
+            ]
+            compiled = [(r, _compile_rule(r, env)) for r in rules]
             violations: list[str] = []
-            for r in rules:
+            for r, expr in compiled:
                 if r.get("effect") == "ALLOW":
-                    conds = {c["field"]: c["value"] for c in r.get("conditions", [])}
-                    if conds.get("is_external") is True and not conds.get("mfa_verified"):
+                    s_mfa = _z3.Solver()
+                    s_mfa.add(
+                        *dom,
+                        expr,
+                        env["is_external"] == _z3.BoolVal(True),
+                        env["mfa_verified"] == _z3.BoolVal(False),
+                    )
+                    if s_mfa.check() == _z3.sat:
                         violations.append("External ALLOW without MFA")
-            for i, r1 in enumerate(rules):
-                for r2 in rules[i + 1 :]:
-                    if r1.get("priority") == r2.get("priority") and (
-                        r1.get("effect") != r2.get("effect")
-                    ):
-                        violations.append("Ambiguous same-priority conflict")
-                    elif r1.get("effect") == r2.get("effect") and (
-                        int(r1.get("priority", 0)) >= int(r2.get("priority", 0))
-                    ):
-                        violations.append("Shadowed redundant rule")
+            for i, (r1, e1) in enumerate(compiled):
+                for j, (r2, e2) in enumerate(compiled):
+                    if i == j:
+                        continue
+                    p1 = int(r1.get("priority", 0))
+                    p2 = int(r2.get("priority", 0))
+                    if i < j and p1 == p2 and r1.get("effect") != r2.get("effect"):
+                        s_conf = _z3.Solver()
+                        s_conf.add(*dom, e1, e2)
+                        if s_conf.check() == _z3.sat:
+                            violations.append("Ambiguous same-priority conflict")
+                    if r1.get("effect") == r2.get("effect") and p1 >= p2:
+                        s_sub = _z3.Solver()
+                        s_sub.add(*dom, e2, _z3.Not(e1))
+                        if s_sub.check() == _z3.unsat:
+                            if p1 == p2 and i > j:
+                                continue
+                            violations.append("Shadowed redundant rule")
             status = "UNSAT" if violations else "SAT"
             return {
                 "status": status,
@@ -386,8 +435,7 @@ def build_default_sat_payloads() -> dict[HopRepo, dict[str, Any]]:
                     "end_year": 2024,
                     "skills": ["Python", "Docker", "PyTest", "Z3"],
                     "summary": (
-                        "Engineered post-merger test harnesses and "
-                        "schema validation pipelines."
+                        "Engineered post-merger test harnesses and schema validation pipelines."
                     ),
                 }
             ],
@@ -591,9 +639,7 @@ async def run_supervisor_chain(
     resolved_projects = (
         DEFAULT_REPO_ROOT.parent if projects_root is None else projects_root
     ).resolve()
-    hop_payloads = (
-        dict(build_default_sat_payloads()) if payloads is None else dict(payloads)
-    )
+    hop_payloads = dict(build_default_sat_payloads()) if payloads is None else dict(payloads)
     root_ctx = build_root_trace_context(
         scenario,
         deterministic=deterministic_trace,
@@ -604,9 +650,7 @@ async def run_supervisor_chain(
         work_dir = Path(temp_dir) if scratch_dir is None else scratch_dir
         work_dir.mkdir(parents=True, exist_ok=True)
         trace_db = (
-            work_dir / "supervisor_traces.duckdb"
-            if audit_db_path is None
-            else Path(audit_db_path)
+            work_dir / "supervisor_traces.duckdb" if audit_db_path is None else Path(audit_db_path)
         )
 
         hops: list[WorkerHopResult] = []
@@ -640,26 +684,16 @@ async def run_supervisor_chain(
                         listed = await session.list_tools()
                         discovered = sorted(t.name for t in listed.tools)
                         if tool_name not in discovered:
-                            msg = (
-                                f"Tool {tool_name!r} missing from {repo}: "
-                                f"{discovered}"
-                            )
+                            msg = f"Tool {tool_name!r} missing from {repo}: {discovered}"
                             raise RuntimeError(msg)
-                        call_res = await session.call_tool(
-                            tool_name, hop_payloads[repo]
-                        )
+                        call_res = await session.call_tool(tool_name, hop_payloads[repo])
                         data = _extract_payload(call_res)
 
                 raw_status = str(data.get("status", ""))
                 if raw_status not in {"SAT", "UNSAT"}:
-                    msg = (
-                        f"Invalid Z3 status from {repo}.{tool_name}: "
-                        f"{raw_status!r}"
-                    )
+                    msg = f"Invalid Z3 status from {repo}.{tool_name}: {raw_status!r}"
                     raise RuntimeError(msg)
-                status: Literal["SAT", "UNSAT"] = (
-                    "SAT" if raw_status == "SAT" else "UNSAT"
-                )
+                status: Literal["SAT", "UNSAT"] = "SAT" if raw_status == "SAT" else "UNSAT"
                 violations = _extract_violations(repo, data)
                 all_tools.extend(discovered)
                 hop_record = WorkerHopResult(
@@ -822,9 +856,7 @@ def _compare_golden_fixture(
         "discovered_tools",
         "violations",
     )
-    for idx, (e_hop, a_hop) in enumerate(
-        zip(expected.hops, actual.hops, strict=True), start=1
-    ):
+    for idx, (e_hop, a_hop) in enumerate(zip(expected.hops, actual.hops, strict=True), start=1):
         for hfield in hop_fields:
             e_val = getattr(e_hop, hfield)
             a_val = getattr(a_hop, hfield)
@@ -842,9 +874,7 @@ def _compare_golden_fixture(
 
 def _build_canonical_expected_bundle() -> GoldenTraceBundle:
     """Build deterministic expected Golden Trace invariant baselines for all 5 scenarios."""
-    expected_specs: tuple[
-        tuple[ScenarioName, Literal["SAT", "UNSAT"], bool, int, int], ...
-    ] = (
+    expected_specs: tuple[tuple[ScenarioName, Literal["SAT", "UNSAT"], bool, int, int], ...] = (
         ("sat", "SAT", False, 4, 12),
         ("unsat-sandbox", "UNSAT", True, 1, 4),
         ("unsat-abstract", "UNSAT", True, 2, 6),
@@ -878,9 +908,7 @@ def _build_canonical_expected_bundle() -> GoldenTraceBundle:
         root_ctx = build_root_trace_context(sc, deterministic=True)
         hops: list[GoldenHopExpectation] = []
         for idx, (repo, tool_name) in enumerate(HOP_ORDER[:hop_cnt], start=1):
-            hop_ctx = build_child_hop_context(
-                root_ctx, idx, repo, tool_name, deterministic=True
-            )
+            hop_ctx = build_child_hop_context(root_ctx, idx, repo, tool_name, deterministic=True)
             h_status: Literal["SAT", "UNSAT"] = (
                 "UNSAT" if (overall == "UNSAT" and idx == hop_cnt) else "SAT"
             )
@@ -925,20 +953,14 @@ async def replay_and_verify_golden_trace(
     if isinstance(golden, GoldenTraceBundle):
         expected_bundle = golden
     elif isinstance(golden, Path):
-        expected_bundle = GoldenTraceBundle.model_validate_json(
-            golden.read_text(encoding="utf-8")
-        )
+        expected_bundle = GoldenTraceBundle.model_validate_json(golden.read_text(encoding="utf-8"))
     else:
         expected_bundle = _build_canonical_expected_bundle()
         check_exact_violations = False
 
     mismatches: list[GoldenReplayMismatch] = []
     for exp_fix in expected_bundle.scenarios:
-        sc_name: ScenarioName = (
-            exp_fix.scenario
-            if exp_fix.scenario in ALL_SCENARIOS
-            else "sat"
-        )
+        sc_name: ScenarioName = exp_fix.scenario if exp_fix.scenario in ALL_SCENARIOS else "sat"
         rep = await run_supervisor_chain(
             scenario=exp_fix.scenario,
             payloads=_payloads_for_scenario(sc_name),
@@ -1103,9 +1125,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.verify_golden is not None:
-        golden_in: Path | None = (
-            Path(args.verify_golden) if args.verify_golden else None
-        )
+        golden_in: Path | None = Path(args.verify_golden) if args.verify_golden else None
         replay_rep = asyncio.run(
             replay_and_verify_golden_trace(
                 golden=golden_in,

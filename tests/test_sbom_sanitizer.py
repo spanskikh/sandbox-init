@@ -36,9 +36,7 @@ def _build_sample_dirty_bom() -> dict[str, Any]:
             "component": {
                 "name": "sandbox-init",
                 "version": "0.8.0",
-                "externalReferences": [
-                    {"type": "build-system", "url": local_root_uri}
-                ],
+                "externalReferences": [{"type": "build-system", "url": local_root_uri}],
             }
         },
         "components": [
@@ -57,9 +55,7 @@ def _build_sample_dirty_bom() -> dict[str, Any]:
                     {
                         "name": "nested-editable",
                         "version": "0.1.0",
-                        "externalReferences": [
-                            {"type": "distribution", "url": local_nested_uri}
-                        ],
+                        "externalReferences": [{"type": "distribution", "url": local_nested_uri}],
                     }
                 ],
             },
@@ -98,9 +94,7 @@ def test_sanitize_sbom_file_idempotency_and_determinism(
     tmp_path: Path,
 ) -> None:
     sbom_path = tmp_path / "sbom.cdx.json"
-    sbom_path.write_text(
-        json.dumps(_build_sample_dirty_bom(), indent=2), encoding="utf-8"
-    )
+    sbom_path.write_text(json.dumps(_build_sample_dirty_bom(), indent=2), encoding="utf-8")
 
     first_report = sanitize_sbom_file(sbom_path, verify=True)
     first_bytes = sbom_path.read_text(encoding="utf-8")
@@ -113,10 +107,7 @@ def test_sanitize_sbom_file_idempotency_and_determinism(
     assert second_report.removed_file_refs == 0
     assert second_report.remaining_external_refs == 2
     assert first_bytes == second_bytes
-    assert (
-        first_report.component_fingerprints
-        == second_report.component_fingerprints
-    )
+    assert first_report.component_fingerprints == second_report.component_fingerprints
 
 
 def test_verify_sanitized_bom_rejects_violations() -> None:
@@ -155,14 +146,10 @@ def test_verify_sanitized_bom_rejects_violations() -> None:
         )
 
 
-def test_cli_json_and_summary_modes(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_cli_json_and_summary_modes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     in_file = tmp_path / "raw_sbom.cdx.json"
     out_file = tmp_path / "clean_sbom.cdx.json"
-    in_file.write_text(
-        json.dumps(_build_sample_dirty_bom()), encoding="utf-8"
-    )
+    in_file.write_text(json.dumps(_build_sample_dirty_bom()), encoding="utf-8")
 
     rc_json = main(
         [

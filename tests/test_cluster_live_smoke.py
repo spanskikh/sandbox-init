@@ -52,4 +52,3 @@ def test_hippo_ollama_headroom_and_duckdb_audit(tmp_path: Path) -> None:
     store = AuditStore(tmp_path / "smoke_audit.duckdb")
     store.record_snapshot(snap)
     store.close()
-    

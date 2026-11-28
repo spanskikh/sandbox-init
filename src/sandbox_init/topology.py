@@ -94,18 +94,13 @@ def _rewrite_url_host_for_mode(raw_url: str, mode: TopologyMode, target_host: st
 
 
 def _resolve_ollama_url(source_env: Mapping[str, str], mode: TopologyMode) -> str:
-    raw = (
-        source_env.get("OLLAMA_URL", "").strip()
-        or source_env.get("OLLAMA_BASE_URL", "").strip()
-    )
+    raw = source_env.get("OLLAMA_URL", "").strip() or source_env.get("OLLAMA_BASE_URL", "").strip()
     if not raw:
         return HOST_OLLAMA_URL if mode == "host" else CONTAINER_OLLAMA_URL
     return _rewrite_url_host_for_mode(raw, mode, HOST_PG_HOST)
 
 
-def _resolve_pg_host_and_port(
-    source_env: Mapping[str, str], mode: TopologyMode
-) -> tuple[str, int]:
+def _resolve_pg_host_and_port(source_env: Mapping[str, str], mode: TopologyMode) -> tuple[str, int]:
     raw_host = source_env.get("CLUSTER_PG_HOST", "").strip()
     raw_port = source_env.get("CLUSTER_PG_PORT", "").strip()
     port = int(raw_port) if raw_port else DEFAULT_PG_PORT
@@ -163,12 +158,8 @@ def resolve_topology_config(
     mode = detect_runtime_topology(source_env, in_container=in_container)
     ollama_url = _resolve_ollama_url(source_env, mode)
     pg_host, pg_port = _resolve_pg_host_and_port(source_env, mode)
-    postgres_dsn = _resolve_dsn(
-        source_env, "POSTGRES_DSN", "interview_ops", mode, pg_host, pg_port
-    )
-    hostel_pg_dsn = _resolve_dsn(
-        source_env, "HOSTEL_PG_DSN", "hostel_ops", mode, pg_host, pg_port
-    )
+    postgres_dsn = _resolve_dsn(source_env, "POSTGRES_DSN", "interview_ops", mode, pg_host, pg_port)
+    hostel_pg_dsn = _resolve_dsn(source_env, "HOSTEL_PG_DSN", "hostel_ops", mode, pg_host, pg_port)
     audit_db_path = _resolve_audit_db_path(source_env, mode, base_root)
     return TopologyConfig(
         mode=mode,
@@ -188,9 +179,7 @@ def build_topology_env(
     in_container: bool | None = None,
 ) -> dict[str, str]:
     """Build normalized environment variables for host or container test runners."""
-    cfg = resolve_topology_config(
-        env=env, repo_root=repo_root, in_container=in_container
-    )
+    cfg = resolve_topology_config(env=env, repo_root=repo_root, in_container=in_container)
     return {
         "CLUSTER_TOPOLOGY": cfg.mode,
         "OLLAMA_URL": cfg.ollama_url,
@@ -282,14 +271,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     in_container: bool | None = None
     if args.mode is not None:
         in_container = args.mode == "container"
-    resolved = build_topology_env(
-        repo_root=args.repo_root, in_container=in_container
-    )
+    resolved = build_topology_env(repo_root=args.repo_root, in_container=in_container)
     if args.warmup_ollama:
         target_models: Sequence[str] = (
-            tuple(args.warmup_models)
-            if args.warmup_models
-            else DEFAULT_WARMUP_MODELS
+            tuple(args.warmup_models) if args.warmup_models else DEFAULT_WARMUP_MODELS
         )
         warmup_res = warmup_ollama_models(
             resolved["OLLAMA_URL"],

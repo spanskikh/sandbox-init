@@ -14,7 +14,7 @@ RHINO_MAX_RAM_GB = 16
 
 
 def verify_allocation(prop: AllocationProposal) -> VerificationVerdict:
-    """Проверяет инварианты распределения RAM одного узла через Z3 SMT Solver."""
+    """Verify single-node RAM allocation invariants via the Z3 SMT solver."""
     solver = z3.Solver()
     llm = z3.Int("llm_ram")
     db = z3.Int("db_ram")
@@ -36,7 +36,7 @@ def verify_allocation(prop: AllocationProposal) -> VerificationVerdict:
 
 
 def verify_cluster_plan(plan: ClusterPlanProposal) -> ClusterVerdict:
-    """Проверяет кросс-узловые инварианты hippo (24 GiB) + rhino (16 GiB) через Z3."""
+    """Verify cross-node hippo (24 GiB) + rhino (16 GiB) invariants via Z3."""
     solver = z3.Solver()
 
     h_llm, h_db, h_res = z3.Ints("h_llm h_db h_res")

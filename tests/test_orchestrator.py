@@ -151,7 +151,4 @@ def test_orchestrator_cli_and_runner_script_dry_run(
     )
     assert proc.returncode == 0, f"Dry-run failed: {proc.stderr}"
     assert "=== DRY-RUN SUPERVISOR CHAIN (CR-025) ===" in proc.stdout
-    assert (
-        "CHAIN=sandbox-init -> abstract-ops -> interview-ops -> hostel-ops"
-        in proc.stdout
-    )
+    assert "CHAIN=sandbox-init -> abstract-ops -> interview-ops -> hostel-ops" in proc.stdout

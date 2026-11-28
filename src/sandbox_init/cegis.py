@@ -42,12 +42,8 @@ async def _propose_from_llm(
     )
     user_prompt = f"Goal: {goal}\n"
     if feedback:
-        joined = "\n".join(
-            f"- Iteration {i + 1} failed: {msg}" for i, msg in enumerate(feedback)
-        )
-        user_prompt += (
-            f"\nPrevious Z3 counterexamples (fix these constraints):\n{joined}\n"
-        )
+        joined = "\n".join(f"- Iteration {i + 1} failed: {msg}" for i, msg in enumerate(feedback))
+        user_prompt += f"\nPrevious Z3 counterexamples (fix these constraints):\n{joined}\n"
 
     payload: dict[str, Any] = {
         "model": model,

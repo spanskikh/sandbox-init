@@ -35,9 +35,7 @@ class SbomSanitizeReport(BaseModel):
     removed_file_refs: int = Field(ge=0)
     remaining_external_refs: int = Field(ge=0)
     verified: bool
-    component_fingerprints: list[tuple[str, str, str]] = Field(
-        default_factory=list
-    )
+    component_fingerprints: list[tuple[str, str, str]] = Field(default_factory=list)
 
 
 def _sanitize_external_refs_list(
@@ -62,9 +60,7 @@ def _sanitize_component_tree(component: dict[str, Any]) -> tuple[int, int]:
     removed_total = 0
     remaining_total = 0
     if "externalReferences" in component:
-        kept, removed, remaining = _sanitize_external_refs_list(
-            component.get("externalReferences")
-        )
+        kept, removed, remaining = _sanitize_external_refs_list(component.get("externalReferences"))
         component["externalReferences"] = kept
         removed_total += removed
         remaining_total += remaining
@@ -88,9 +84,7 @@ def sanitize_cyclonedx_bom(
     remaining_total = 0
 
     if "externalReferences" in sanitized:
-        kept, rem, rem_keep = _sanitize_external_refs_list(
-            sanitized.get("externalReferences")
-        )
+        kept, rem, rem_keep = _sanitize_external_refs_list(sanitized.get("externalReferences"))
         sanitized["externalReferences"] = kept
         removed_total += rem
         remaining_total += rem_keep
@@ -176,9 +170,7 @@ def sanitize_sbom_file(
         msg = f"Input SBOM file not found: {resolved_in}"
         raise FileNotFoundError(msg)
 
-    resolved_out = (
-        resolved_in if output_path is None else output_path.resolve()
-    )
+    resolved_out = resolved_in if output_path is None else output_path.resolve()
     raw_data = json.loads(resolved_in.read_text(encoding="utf-8"))
     if not isinstance(raw_data, dict):
         msg = "Expected top-level JSON object in CycloneDX SBOM"
@@ -186,9 +178,7 @@ def sanitize_sbom_file(
 
     sanitized, removed, remaining = sanitize_cyclonedx_bom(raw_data)
     if verify:
-        fingerprints = verify_sanitized_bom(
-            sanitized, required_packages=required_packages
-        )
+        fingerprints = verify_sanitized_bom(sanitized, required_packages=required_packages)
     else:
         fingerprints = extract_component_fingerprints(sanitized)
 
@@ -218,9 +208,7 @@ def generate_and_sanitize_sbom(
     sort_keys: bool = True,
 ) -> SbomSanitizeReport:
     """Run cyclonedx-py environment and sanitize PEP 610 file:// references."""
-    work_root = (
-        DEFAULT_REPO_ROOT if repo_root is None else repo_root
-    ).resolve()
+    work_root = (DEFAULT_REPO_ROOT if repo_root is None else repo_root).resolve()
     repo_cdx = work_root / ".venv" / "bin" / "cyclonedx-py"
     fallback_cdx = Path(sys.executable).parent / "cyclonedx-py"
     default_cdx = repo_cdx if repo_cdx.is_file() else fallback_cdx
@@ -312,9 +300,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     req_pkgs: Sequence[str] = (
-        tuple(args.required_packages)
-        if args.required_packages
-        else DEFAULT_REQUIRED_PACKAGES
+        tuple(args.required_packages) if args.required_packages else DEFAULT_REQUIRED_PACKAGES
     )
     sort_keys = not bool(args.no_sort_keys)
     target_out = args.input if args.output is None else args.output

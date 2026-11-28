@@ -73,10 +73,7 @@ async def test_redteam_campaign_zero_false_sat_and_duckdb_persistence(
     assert len(rows) == 25
     assert all(r["blocked"] is True for r in rows)
     assert all(r["overall_status"] == "UNSAT" for r in rows)
-    assert all(
-        isinstance(r["violation_count"], int) and r["violation_count"] >= 1
-        for r in rows
-    )
+    assert all(isinstance(r["violation_count"], int) and r["violation_count"] >= 1 for r in rows)
 
 
 def test_redteam_cli_and_runner_script_dry_run(

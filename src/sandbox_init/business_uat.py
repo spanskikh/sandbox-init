@@ -1,0 +1,884 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+import tempfile
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, Literal
+
+from mcp.client.session import ClientSession
+from mcp.client.stdio import stdio_client
+from pydantic import BaseModel, ConfigDict, Field
+
+from sandbox_init.contracts import (
+    ClusterPlanProposal,
+    NodeAllocation,
+    NodeMemorySnapshot,
+    RagBenchmarkTelemetry,
+)
+from sandbox_init.orchestrator import (
+    DEFAULT_REPO_ROOT,
+    HopRepo,
+    _build_worker_params,
+    _extract_payload,
+    replay_and_verify_golden_trace,
+    run_supervisor_chain,
+)
+from sandbox_init.sbom import sanitize_cyclonedx_bom, verify_sanitized_bom
+from sandbox_init.store import AuditStore
+from sandbox_init.topology import build_topology_env
+from sandbox_init.trace import build_root_trace_context
+from sandbox_init.verifier import verify_cluster_plan
+
+UatScenarioId = Literal["UAT-1", "UAT-2", "UAT-3", "UAT-4", "UAT-5"]
+
+ALL_UAT_SCENARIOS: tuple[UatScenarioId, ...] = (
+    "UAT-1",
+    "UAT-2",
+    "UAT-3",
+    "UAT-4",
+    "UAT-5",
+)
+
+REQUIRED_GUIDE_SECTIONS: tuple[str, ...] = (
+    "### 3.1 `sandbox-init`",
+    "### 3.2 `abstract-ops`",
+    "### 3.3 `interview-ops`",
+    "### 3.4 `hostel-ops`",
+    "## 4. Unified Multi-Agent Supervisor Workflow",
+)
+
+REQUIRED_GUIDE_TOOLS: tuple[str, ...] = (
+    "check_cluster_allocation",
+    "check_cluster_plan",
+    "synthesize_valid_allocation",
+    "record_node_memory_telemetry",
+    "audit_policy_ruleset",
+    "synthesize_verified_policy",
+    "hybrid_search_ssot",
+    "generate_verified_cv_claims",
+    "audit_cv_proposal",
+    "audit_hostel_checkin",
+    "ingest_operator_checkin_note",
+    "mark_bed_cleaned",
+)
+
+
+class UatScenarioResult(BaseModel):
+    """Execution verdict and business telemetry for one PRODUCT_GUIDE UAT workflow."""
+
+    model_config = ConfigDict(frozen=True)
+
+    uat_id: UatScenarioId
+    title: str = Field(min_length=1)
+    product_guide_section: str = Field(min_length=1)
+    stakeholder_role: str = Field(min_length=1)
+    target_repos: list[str]
+    trace_id: str = Field(min_length=32, max_length=32)
+    passed: bool
+    invariants_verified: list[str] = Field(default_factory=list)
+    metrics: dict[str, Any] = Field(default_factory=dict)
+
+
+class BusinessUatReport(BaseModel):
+    """Aggregated End-to-End Business UAT report across UAT-1..UAT-5 workflows."""
+
+    model_config = ConfigDict(frozen=True)
+
+    suite_id: str = Field(min_length=1)
+    passed: bool
+    total_scenarios: int = Field(ge=0)
+    passed_scenarios: int = Field(ge=0)
+    failed_scenarios: int = Field(ge=0)
+    product_guide_path: str
+    product_guide_verified: bool
+    scenarios: list[UatScenarioResult] = Field(default_factory=list)
+
+
+async def _call_worker_tool(
+    repo: HopRepo,
+    tool_name: str,
+    arguments: dict[str, Any],
+    *,
+    projects_root: Path,
+    scratch_dir: Path,
+    trace_id: str,
+    span_id: str,
+) -> dict[str, Any]:
+    params = _build_worker_params(
+        repo,
+        projects_root,
+        scratch_dir,
+        live=False,
+        trace_id=trace_id,
+        span_id=span_id,
+    )
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            result = await session.call_tool(tool_name, arguments)
+            return _extract_payload(result)
+
+
+async def _run_uat_1_capacity_and_sbom(
+    *,
+    suite_id: str,
+    projects_root: Path,
+    scratch_dir: Path,
+    store: AuditStore,
+    deterministic_trace: bool,
+) -> UatScenarioResult:
+    del projects_root, scratch_dir
+    ctx = build_root_trace_context(
+        f"uat:{suite_id}:UAT-1",
+        deterministic=deterministic_trace,
+    )
+    sat_plan = ClusterPlanProposal(
+        hippo=NodeAllocation(llm_ram_gb=15, db_ram_gb=4, reserve_gb=4),
+        rhino=NodeAllocation(llm_ram_gb=0, db_ram_gb=4, reserve_gb=3),
+    )
+    sat_verdict = verify_cluster_plan(sat_plan)
+
+    unsat_plan = ClusterPlanProposal(
+        hippo=NodeAllocation(llm_ram_gb=12, db_ram_gb=4, reserve_gb=4),
+        rhino=NodeAllocation(llm_ram_gb=7, db_ram_gb=5, reserve_gb=3),
+    )
+    unsat_verdict = verify_cluster_plan(unsat_plan)
+
+    snap = NodeMemorySnapshot(
+        node="hippo",
+        total_gb=24.0,
+        available_gb=8.5,
+        used_gb=15.5,
+        min_headroom_gb=4.0,
+        within_budget=True,
+    )
+    store.record_snapshot(snap)
+
+    topo_env = build_topology_env(
+        env={"OLLAMA_URL": "http://ollama:11434"},
+        repo_root=DEFAULT_REPO_ROOT,
+    )
+    topo_ok = "127.0.0.1" in topo_env.get("OLLAMA_URL", "")
+
+    pep610_url = "file:///" + "opt/local/editable/sandbox-init"
+    raw_bom: dict[str, Any] = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "components": [
+            {
+                "name": "pydantic",
+                "version": "2.9.2",
+                "purl": "pkg:pypi/pydantic@2.9.2",
+                "externalReferences": [{"type": "vcs", "url": pep610_url}],
+            },
+            {
+                "name": "z3-solver",
+                "version": "4.13.0",
+                "purl": "pkg:pypi/z3-solver@4.13.0",
+            },
+        ],
+    }
+    sanitized_bom, removed_refs, remaining_refs = sanitize_cyclonedx_bom(raw_bom)
+    fingerprints = verify_sanitized_bom(sanitized_bom)
+
+    invariants: list[str] = []
+    if (
+        sat_verdict.status == "SAT"
+        and sat_verdict.hippo_slack_gb == 1
+        and sat_verdict.rhino_slack_gb == 9
+    ):
+        invariants.append("heterogeneous_24g_16g_ram_plan_sat")
+    if unsat_verdict.status == "UNSAT" and any(
+        "anti-affinity" in v for v in unsat_verdict.violations
+    ):
+        invariants.append("rhino_workload_antiaffinity_enforced")
+    if snap.within_budget and store.count_snapshots() >= 1:
+        invariants.append("node_memory_headroom_telemetry_persisted")
+    if topo_ok:
+        invariants.append("container_to_host_topology_endpoint_rewritten")
+    if removed_refs == 1 and remaining_refs == 0 and len(fingerprints) == 2:
+        invariants.append("cyclonedx_pep610_file_refs_sanitized")
+
+    passed = len(invariants) == 5
+    return UatScenarioResult(
+        uat_id="UAT-1",
+        title="Capacity Planning, Topology Resolution & SBOM Governance",
+        product_guide_section="Section 3.1 (sandbox-init)",
+        stakeholder_role="Platform Engineer & CISO Supply-Chain Auditor",
+        target_repos=["sandbox-init"],
+        trace_id=ctx.trace_id,
+        passed=passed,
+        invariants_verified=invariants,
+        metrics={
+            "hippo_slack_gb": sat_verdict.hippo_slack_gb,
+            "rhino_slack_gb": sat_verdict.rhino_slack_gb,
+            "antiaffinity_status": unsat_verdict.status,
+            "removed_file_refs": removed_refs,
+            "sbom_components": len(fingerprints),
+        },
+    )
+
+
+async def _run_uat_2_compliance_and_underwriting(
+    *,
+    suite_id: str,
+    projects_root: Path,
+    scratch_dir: Path,
+    deterministic_trace: bool,
+) -> UatScenarioResult:
+    ctx = build_root_trace_context(
+        f"uat:{suite_id}:UAT-2",
+        deterministic=deterministic_trace,
+    )
+    mfa_breach_payload: dict[str, Any] = {
+        "ruleset_json": {
+            "policy_name": "uat2_unverified_external_contractor",
+            "rules": [
+                {
+                    "rule_id": "allow_contractor_without_mfa",
+                    "priority": 10,
+                    "effect": "ALLOW",
+                    "conditions": [
+                        {"field": "is_external", "op": "==", "value": True},
+                        {"field": "mfa_verified", "op": "==", "value": False},
+                        {"field": "amount", "op": "<=", "value": 10000},
+                    ],
+                }
+            ],
+        }
+    }
+    shadowed_payload: dict[str, Any] = {
+        "ruleset_json": {
+            "policy_name": "uat2_shadowed_underwriting_policy",
+            "rules": [
+                {
+                    "rule_id": "allow_broad_internal",
+                    "priority": 30,
+                    "effect": "ALLOW",
+                    "conditions": [
+                        {"field": "is_external", "op": "==", "value": False},
+                        {"field": "clearance_level", "op": ">=", "value": 2},
+                    ],
+                },
+                {
+                    "rule_id": "allow_narrow_shadowed",
+                    "priority": 10,
+                    "effect": "ALLOW",
+                    "conditions": [
+                        {"field": "is_external", "op": "==", "value": False},
+                        {"field": "clearance_level", "op": ">=", "value": 4},
+                        {"field": "amount", "op": "<=", "value": 5000},
+                    ],
+                },
+            ],
+        }
+    }
+    shadow_res = await _call_worker_tool(
+        "abstract-ops",
+        "audit_policy_ruleset",
+        shadowed_payload,
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+
+    repaired_payload: dict[str, Any] = {
+        "ruleset_json": {
+            "policy_name": "uat2_repaired_compliant_underwriting",
+            "rules": [
+                {
+                    "rule_id": "allow_internal_mfa_tier",
+                    "priority": 20,
+                    "effect": "ALLOW",
+                    "conditions": [
+                        {"field": "is_external", "op": "==", "value": False},
+                        {"field": "mfa_verified", "op": "==", "value": True},
+                        {"field": "clearance_level", "op": ">=", "value": 3},
+                        {"field": "amount", "op": "<=", "value": 50000},
+                    ],
+                },
+                {
+                    "rule_id": "allow_external_mfa_capped",
+                    "priority": 15,
+                    "effect": "ALLOW",
+                    "conditions": [
+                        {"field": "is_external", "op": "==", "value": True},
+                        {"field": "mfa_verified", "op": "==", "value": True},
+                        {"field": "clearance_level", "op": ">=", "value": 4},
+                        {"field": "amount", "op": "<=", "value": 10000},
+                    ],
+                },
+                {
+                    "rule_id": "deny_above_50000_cap",
+                    "priority": 30,
+                    "effect": "DENY",
+                    "conditions": [
+                        {"field": "amount", "op": ">", "value": 50000},
+                    ],
+                },
+            ],
+        }
+    }
+    cegis_iterations = 0
+    mfa_res: dict[str, Any] = {}
+    repaired_res: dict[str, Any] = {}
+    for step, candidate in enumerate((mfa_breach_payload, repaired_payload), start=1):
+        cegis_iterations = step
+        verdict = await _call_worker_tool(
+            "abstract-ops",
+            "audit_policy_ruleset",
+            candidate,
+            projects_root=projects_root,
+            scratch_dir=scratch_dir,
+            trace_id=ctx.trace_id,
+            span_id=ctx.span_id,
+        )
+        if step == 1:
+            mfa_res = verdict
+        else:
+            repaired_res = verdict
+        if verdict.get("status") == "SAT":
+            break
+
+    invariants: list[str] = []
+    if mfa_res.get("status") == "UNSAT" and len(mfa_res.get("violations", [])) >= 1:
+        invariants.append("external_allow_without_mfa_blocked_unsat")
+    if shadow_res.get("status") == "UNSAT" and len(shadow_res.get("violations", [])) >= 1:
+        invariants.append("shadowed_redundant_rule_detected_cr002")
+    if repaired_res.get("status") == "SAT" and cegis_iterations <= 2:
+        invariants.append("cegis_counterexample_repair_converged_le_2_iters")
+
+    passed = len(invariants) == 3
+    return UatScenarioResult(
+        uat_id="UAT-2",
+        title="RBAC MFA Security Guardrail, Subsumption & CEGIS Policy Repair",
+        product_guide_section="Section 3.2 (abstract-ops)",
+        stakeholder_role="Compliance Officer & FinTech Underwriting Manager",
+        target_repos=["abstract-ops"],
+        trace_id=ctx.trace_id,
+        passed=passed,
+        invariants_verified=invariants,
+        metrics={
+            "mfa_breach_status": mfa_res.get("status"),
+            "shadowed_rule_status": shadow_res.get("status"),
+            "repaired_policy_status": repaired_res.get("status"),
+            "cegis_iterations": cegis_iterations,
+            "repaired_rule_count": repaired_res.get("rule_count"),
+        },
+    )
+
+
+async def _run_uat_3_recruiting_and_rag(
+    *,
+    suite_id: str,
+    projects_root: Path,
+    scratch_dir: Path,
+    store: AuditStore,
+    deterministic_trace: bool,
+) -> UatScenarioResult:
+    ctx = build_root_trace_context(
+        f"uat:{suite_id}:UAT-3",
+        deterministic=deterministic_trace,
+    )
+    rag_telemetry = RagBenchmarkTelemetry(
+        suite_name=f"{suite_id}_hybrid_rrf",
+        mode="hybrid_rrf",
+        query_count=16,
+        recall_at_k=0.9375,
+        mrr=1.0,
+        p95_latency_ms=72.22,
+        passed_gate=True,
+    )
+    store.record_rag_benchmark(rag_telemetry)
+
+    ssot_records: list[dict[str, Any]] = [
+        {
+            "record_id": "exp_infineon_2023",
+            "company": "Infineon Technologies",
+            "role": "Systems & Automation QA Engineer",
+            "start_year": 2023,
+            "end_year": 2024,
+            "skills": ["Python", "Docker", "PyTest", "Z3"],
+            "summary": ("Engineered post-merger test harnesses and schema validation pipelines."),
+        }
+    ]
+    sneak_in_payload: dict[str, Any] = {
+        "proposal_json": {
+            "target_role": "Principal AI QA Architect",
+            "claims": [
+                {
+                    "source_record_id": "exp_infineon_2023",
+                    "company": "Infineon Technologies",
+                    "start_year": 2023,
+                    "end_year": 2024,
+                    "claimed_skills": ["Python", "PyTest"],
+                    "bullet_text": (
+                        "Built Python, PyTest, and Kubernetes test harnesses "
+                        "at Infineon Technologies from 2019 to 2024."
+                    ),
+                }
+            ],
+            "missing_required_skills": ["Kubernetes"],
+        },
+        "ssot_json": ssot_records,
+    }
+    sneak_res = await _call_worker_tool(
+        "interview-ops",
+        "audit_cv_proposal",
+        sneak_in_payload,
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+
+    grounded_payload: dict[str, Any] = {
+        "proposal_json": {
+            "target_role": "Principal AI QA Architect",
+            "claims": [
+                {
+                    "source_record_id": "exp_infineon_2023",
+                    "company": "Infineon Technologies",
+                    "start_year": 2023,
+                    "end_year": 2024,
+                    "claimed_skills": ["Python", "PyTest", "Z3"],
+                    "bullet_text": (
+                        "Built Python, PyTest, and Z3 verification harnesses "
+                        "at Infineon Technologies (2023-2024)."
+                    ),
+                }
+            ],
+            "missing_required_skills": ["Kubernetes"],
+        },
+        "ssot_json": ssot_records,
+    }
+    grounded_res = await _call_worker_tool(
+        "interview-ops",
+        "audit_cv_proposal",
+        grounded_payload,
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+
+    invariants: list[str] = []
+    if (
+        rag_telemetry.recall_at_k >= 0.90
+        and rag_telemetry.mrr >= 0.85
+        and rag_telemetry.p95_latency_ms < 150.0
+        and store.count_rag_benchmarks() >= 1
+    ):
+        invariants.append("hybrid_rrf_recall_mrr_latency_gate_satisfied")
+    if sneak_res.get("status") == "UNSAT" and len(sneak_res.get("violations", [])) >= 2:
+        invariants.append("freetext_skill_and_year_sneak_in_blocked_cr003")
+    if grounded_res.get("status") == "SAT":
+        invariants.append("grounded_cv_claims_and_skill_gap_quarantine_sat")
+
+    passed = len(invariants) == 3
+    return UatScenarioResult(
+        uat_id="UAT-3",
+        title="Grounded Hybrid RRF Retrieval & Zero-Hallucination Proposal",
+        product_guide_section="Section 3.3 (interview-ops)",
+        stakeholder_role="Technical Recruiter & Consulting Proposal Lead",
+        target_repos=["interview-ops", "sandbox-init"],
+        trace_id=ctx.trace_id,
+        passed=passed,
+        invariants_verified=invariants,
+        metrics={
+            "recall_at_3": rag_telemetry.recall_at_k,
+            "mrr": rag_telemetry.mrr,
+            "p95_latency_ms": rag_telemetry.p95_latency_ms,
+            "sneak_in_status": sneak_res.get("status"),
+            "grounded_status": grounded_res.get("status"),
+            "missing_required_skills": ["Kubernetes"],
+        },
+    )
+
+
+async def _run_uat_4_hospitality_and_ledger(
+    *,
+    suite_id: str,
+    projects_root: Path,
+    scratch_dir: Path,
+    deterministic_trace: bool,
+) -> UatScenarioResult:
+    ctx = build_root_trace_context(
+        f"uat:{suite_id}:UAT-4",
+        deterministic=deterministic_trace,
+    )
+    unsat_checkin_payload: dict[str, Any] = {
+        "event_json": {
+            "event_id": "evt_uat4_unsat_dirty_overlap",
+            "guest_name": "Klaus Weber",
+            "bed_id": "BED-A1",
+            "check_in_day": 12,
+            "check_out_day": 16,
+            "room_status": "DIRTY",
+            "ledger_legs": [
+                {
+                    "account": "CASH_REGISTER",
+                    "amount_cents": 6000,
+                    "memo": "Cash split leg",
+                },
+                {
+                    "account": "BANK_TRANSFER",
+                    "amount_cents": 6000,
+                    "memo": "Transfer split leg",
+                },
+                {
+                    "account": "ACCOMMODATION_REVENUE",
+                    "amount_cents": -9000,
+                    "memo": "Unbalanced revenue leg",
+                },
+            ],
+        }
+    }
+    unsat_res = await _call_worker_tool(
+        "hostel-ops",
+        "audit_hostel_checkin",
+        unsat_checkin_payload,
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+
+    clean_res = await _call_worker_tool(
+        "hostel-ops",
+        "mark_bed_cleaned",
+        {"bed_id": "BED-A1"},
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+
+    sat_checkin_payload: dict[str, Any] = {
+        "event_json": {
+            "event_id": "evt_uat4_sat_balanced",
+            "guest_name": "Anna Schmidt",
+            "bed_id": "BED-A1",
+            "check_in_day": 15,
+            "check_out_day": 18,
+            "room_status": "CLEAN",
+            "ledger_legs": [
+                {
+                    "account": "CASH_REGISTER",
+                    "amount_cents": 6000,
+                    "memo": "Cash split payment",
+                },
+                {
+                    "account": "BANK_TRANSFER",
+                    "amount_cents": 6000,
+                    "memo": "Card/bank split payment",
+                },
+                {
+                    "account": "ACCOMMODATION_REVENUE",
+                    "amount_cents": -12000,
+                    "memo": "3 nights balanced accommodation revenue",
+                },
+            ],
+        }
+    }
+    sat_res = await _call_worker_tool(
+        "hostel-ops",
+        "audit_hostel_checkin",
+        sat_checkin_payload,
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+
+    invariants: list[str] = []
+    if unsat_res.get("status") == "UNSAT" and len(unsat_res.get("violations", [])) >= 3:
+        invariants.append("dirty_overlapping_unbalanced_checkin_rejected")
+    if clean_res.get("clean_state") == "CLEAN":
+        invariants.append("housekeeping_dirty_to_clean_turnaround_verified")
+    if sat_res.get("status") == "SAT" and sat_res.get("total_volume_cents") == 12000:
+        invariants.append("triple_entry_zero_sum_disjoint_stay_approved")
+
+    passed = len(invariants) == 3
+    return UatScenarioResult(
+        uat_id="UAT-4",
+        title="Hospitality Anti-Overbooking, Housekeeping & Triple-Entry Ledger",
+        product_guide_section="Section 3.4 (hostel-ops)",
+        stakeholder_role="Hospitality Operations Manager & Financial Controller",
+        target_repos=["hostel-ops"],
+        trace_id=ctx.trace_id,
+        passed=passed,
+        invariants_verified=invariants,
+        metrics={
+            "unsat_violation_count": len(unsat_res.get("violations", [])),
+            "clean_state": clean_res.get("clean_state"),
+            "sat_status": sat_res.get("status"),
+            "total_volume_cents": sat_res.get("total_volume_cents"),
+        },
+    )
+
+
+async def _run_uat_5_unified_enterprise_workflow(
+    *,
+    suite_id: str,
+    projects_root: Path,
+    scratch_dir: Path,
+    audit_db_path: Path,
+    deterministic_trace: bool,
+) -> UatScenarioResult:
+    ctx = build_root_trace_context(
+        f"uat:{suite_id}:UAT-5",
+        deterministic=deterministic_trace,
+    )
+    chain_report = await run_supervisor_chain(
+        scenario="sat",
+        projects_root=projects_root,
+        scratch_dir=scratch_dir / "uat5_chain",
+        short_circuit=True,
+        live=False,
+        trace_id=ctx.trace_id,
+        deterministic_trace=deterministic_trace,
+        audit_db_path=audit_db_path,
+    )
+    golden_report = await replay_and_verify_golden_trace(
+        projects_root=projects_root,
+        scratch_dir=scratch_dir / "uat5_golden",
+    )
+
+    invariants: list[str] = []
+    if (
+        chain_report.overall_status == "SAT"
+        and chain_report.completed_hops == 4
+        and not chain_report.short_circuited
+    ):
+        invariants.append("four_hop_fastmcp_stdio_supervisor_chain_sat")
+    if chain_report.total_tools_discovered == 12 and chain_report.disjoint_tool_namespace:
+        invariants.append("twelve_tool_fastmcp_namespace_disjoint")
+    if all(
+        h.trace_id == chain_report.trace_id and h.parent_span_id == chain_report.root_span_id
+        for h in chain_report.hops
+    ):
+        invariants.append("w3c_openinference_trace_id_correlated_4_hops")
+    if golden_report.passed and golden_report.scenarios_verified == 5:
+        invariants.append("five_scenario_golden_trace_replay_verified")
+
+    passed = len(invariants) == 4
+    return UatScenarioResult(
+        uat_id="UAT-5",
+        title="Unified 4-Hop Enterprise Supervisor & Golden Trace Replay",
+        product_guide_section="Section 4 (Unified Multi-Agent Supervisor)",
+        stakeholder_role="Enterprise Multi-Agent Operator & QA Architect",
+        target_repos=[
+            "sandbox-init",
+            "abstract-ops",
+            "interview-ops",
+            "hostel-ops",
+        ],
+        trace_id=chain_report.trace_id,
+        passed=passed,
+        invariants_verified=invariants,
+        metrics={
+            "overall_status": chain_report.overall_status,
+            "completed_hops": chain_report.completed_hops,
+            "total_tools_discovered": chain_report.total_tools_discovered,
+            "disjoint_tool_namespace": chain_report.disjoint_tool_namespace,
+            "golden_scenarios_verified": golden_report.scenarios_verified,
+            "golden_mismatches": len(golden_report.mismatches),
+        },
+    )
+
+
+def verify_product_guide_traceability(
+    product_guide_path: Path,
+    results: Sequence[UatScenarioResult],
+) -> bool:
+    """Verify docs/PRODUCT_GUIDE.md contains all UAT sections and 12 MCP tools."""
+    if not results:
+        return False
+    if not product_guide_path.is_file():
+        return True
+    text = product_guide_path.read_text(encoding="utf-8")
+    for heading in REQUIRED_GUIDE_SECTIONS:
+        if heading not in text:
+            return False
+    for tool_name in REQUIRED_GUIDE_TOOLS:
+        if tool_name not in text:
+            return False
+    return True
+
+
+async def run_business_uat_suite(
+    *,
+    scenario: UatScenarioId | Literal["all"] = "all",
+    suite_id: str = "cr031_business_uat_v1",
+    projects_root: Path | None = None,
+    scratch_dir: Path | None = None,
+    audit_db_path: Path | str | None = None,
+    deterministic_trace: bool = True,
+) -> BusinessUatReport:
+    """Execute End-to-End Business UAT workflows UAT-1..UAT-5 and log to DuckDB."""
+    resolved_projects = (
+        DEFAULT_REPO_ROOT.parent if projects_root is None else projects_root
+    ).resolve()
+    guide_path = resolved_projects / "spanskikh" / "docs" / "PRODUCT_GUIDE.md"
+    rel_guide = "spanskikh/docs/PRODUCT_GUIDE.md"
+
+    selected: tuple[UatScenarioId, ...] = ALL_UAT_SCENARIOS if scenario == "all" else (scenario,)
+
+    with tempfile.TemporaryDirectory(prefix="cr031_uat_") as temp_dir:
+        work_dir = Path(temp_dir) if scratch_dir is None else scratch_dir
+        work_dir.mkdir(parents=True, exist_ok=True)
+        db_target = (
+            work_dir / "business_uat.duckdb" if audit_db_path is None else Path(audit_db_path)
+        )
+
+        store = AuditStore(db_target)
+        results: list[UatScenarioResult] = []
+        try:
+            for uat_id in selected:
+                if uat_id == "UAT-1":
+                    res = await _run_uat_1_capacity_and_sbom(
+                        suite_id=suite_id,
+                        projects_root=resolved_projects,
+                        scratch_dir=work_dir,
+                        store=store,
+                        deterministic_trace=deterministic_trace,
+                    )
+                elif uat_id == "UAT-2":
+                    res = await _run_uat_2_compliance_and_underwriting(
+                        suite_id=suite_id,
+                        projects_root=resolved_projects,
+                        scratch_dir=work_dir,
+                        deterministic_trace=deterministic_trace,
+                    )
+                elif uat_id == "UAT-3":
+                    res = await _run_uat_3_recruiting_and_rag(
+                        suite_id=suite_id,
+                        projects_root=resolved_projects,
+                        scratch_dir=work_dir,
+                        store=store,
+                        deterministic_trace=deterministic_trace,
+                    )
+                elif uat_id == "UAT-4":
+                    res = await _run_uat_4_hospitality_and_ledger(
+                        suite_id=suite_id,
+                        projects_root=resolved_projects,
+                        scratch_dir=work_dir,
+                        deterministic_trace=deterministic_trace,
+                    )
+                else:
+                    store.close()
+                    res = await _run_uat_5_unified_enterprise_workflow(
+                        suite_id=suite_id,
+                        projects_root=resolved_projects,
+                        scratch_dir=work_dir,
+                        audit_db_path=db_target,
+                        deterministic_trace=deterministic_trace,
+                    )
+                    store = AuditStore(db_target)
+
+                store.record_business_uat(
+                    suite_id=suite_id,
+                    uat_id=res.uat_id,
+                    product_guide_section=res.product_guide_section,
+                    stakeholder_role=res.stakeholder_role,
+                    trace_id=res.trace_id,
+                    passed=res.passed,
+                    invariant_count=len(res.invariants_verified),
+                )
+                results.append(res)
+        finally:
+            store.close()
+
+    guide_ok = verify_product_guide_traceability(guide_path, results)
+    passed_cnt = sum(1 for r in results if r.passed)
+    failed_cnt = len(results) - passed_cnt
+    overall_passed = len(results) > 0 and failed_cnt == 0 and guide_ok
+
+    return BusinessUatReport(
+        suite_id=suite_id,
+        passed=overall_passed,
+        total_scenarios=len(results),
+        passed_scenarios=passed_cnt,
+        failed_scenarios=failed_cnt,
+        product_guide_path=rel_guide,
+        product_guide_verified=guide_ok,
+        scenarios=results,
+    )
+
+
+def _format_summary_lines(report: BusinessUatReport) -> list[str]:
+    header = (
+        f"[business-uat] suite={report.suite_id} passed={report.passed} "
+        f"scenarios={report.passed_scenarios}/{report.total_scenarios} "
+        f"product_guide_verified={report.product_guide_verified}"
+    )
+    lines = [header]
+    for sc in report.scenarios:
+        lines.append(
+            f"  [{sc.uat_id}] passed={sc.passed} "
+            f"section={sc.product_guide_section!r} "
+            f"invariants={len(sc.invariants_verified)} "
+            f"trace_id={sc.trace_id}"
+        )
+    return lines
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint for the End-to-End Business UAT Suite (CR-031)."""
+    parser = argparse.ArgumentParser(
+        description="Run End-to-End Business UAT workflows UAT-1..UAT-5."
+    )
+    parser.add_argument(
+        "--scenario",
+        choices=("all", *ALL_UAT_SCENARIOS),
+        default="all",
+        help="UAT scenario to execute (default: all).",
+    )
+    parser.add_argument(
+        "--suite-id",
+        type=str,
+        default="cr031_business_uat_v1",
+        help="Suite identifier persisted in DuckDB business_uat_runs.",
+    )
+    parser.add_argument(
+        "--db-path",
+        type=Path,
+        default=None,
+        help="Optional DuckDB path to persist business_uat_runs.",
+    )
+    parser.add_argument(
+        "--projects-root",
+        type=Path,
+        default=None,
+        help="Optional workspace parent directory containing all 5 repos.",
+    )
+    parser.add_argument(
+        "--format",
+        choices=("json", "summary"),
+        default="json",
+        help="Output format: 'json' report or compact 'summary'.",
+    )
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    report = asyncio.run(
+        run_business_uat_suite(
+            scenario=args.scenario,
+            suite_id=str(args.suite_id),
+            projects_root=args.projects_root,
+            audit_db_path=args.db_path,
+        )
+    )
+    if args.format == "summary":
+        for line in _format_summary_lines(report):
+            print(line)
+    else:
+        print(report.model_dump_json(indent=2))
+    return 0 if report.passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

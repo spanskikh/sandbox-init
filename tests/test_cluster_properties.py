@@ -8,7 +8,7 @@ from sandbox_init.verifier import HIPPO_MAX_RAM_GB, RHINO_MAX_RAM_GB, verify_clu
 
 
 def _reference_oracle(plan: ClusterPlanProposal) -> bool:
-    """Независимый булев оракул для проверки эквивалентности Z3-модели."""
+    """Independent Boolean oracle verifying equivalence with the Z3 model."""
     h, r = plan.hippo, plan.rhino
     h_used = h.llm_ram_gb + h.db_ram_gb + h.reserve_gb
     r_used = r.llm_ram_gb + r.db_ram_gb + r.reserve_gb

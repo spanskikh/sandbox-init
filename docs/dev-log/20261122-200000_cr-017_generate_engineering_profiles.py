@@ -365,7 +365,9 @@ def main() -> None:
         profile_text = PROFILES[repo_name]
         for heading in REQUIRED_PROFILE_HEADINGS:
             assert heading in profile_text, f"Missing heading {heading} in {repo_name} profile"
-        assert not re.search(r"[А-Яа-яЁё]", profile_text), f"Cyrillic leak in {repo_name} profile"
+        assert not re.search(
+            r"[\u0400-\u04FF]", profile_text
+        ), f"Cyrillic leak in {repo_name} profile"
 
         (repo_dir / "docs/ENGINEERING_PROFILE.md").write_text(profile_text, encoding="utf-8")
         update_readme(repo_dir)
