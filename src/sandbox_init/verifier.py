@@ -30,8 +30,17 @@ def verify_allocation(prop: AllocationProposal) -> VerificationVerdict:
         slack = prop.total_budget_gb - (prop.llm_ram_gb + prop.db_ram_gb + prop.reserve_gb)
         return VerificationVerdict(status="SAT", proposal=prop, slack_gb=slack)
 
+    reasons: list[str] = []
+    if prop.llm_ram_gb < 1:
+        reasons.append(f"llm_ram_gb must be >= 1 GiB (got {prop.llm_ram_gb} GiB)")
+    if prop.db_ram_gb < 1:
+        reasons.append(f"db_ram_gb must be >= 1 GiB (got {prop.db_ram_gb} GiB)")
     overflow = (prop.llm_ram_gb + prop.db_ram_gb + prop.reserve_gb) - prop.total_budget_gb
-    reason = f"Budget exceeded by {overflow} GiB (limit={prop.total_budget_gb} GiB)"
+    if overflow > 0:
+        reasons.append(
+            f"Budget exceeded by {overflow} GiB (limit={prop.total_budget_gb} GiB)"
+        )
+    reason = "; ".join(reasons) if reasons else "Allocation constraints unsatisfiable"
     return VerificationVerdict(status="UNSAT", proposal=prop, counterexample=reason)
 
 

@@ -51,3 +51,53 @@ def test_z3_allocation_invariants(
 def test_pydantic_rejects_negative_ram() -> None:
     with pytest.raises(ValidationError):
         AllocationProposal(node="hippo", llm_ram_gb=-1, db_ram_gb=2, total_budget_gb=24)
+
+
+@pytest.mark.parametrize(
+    ("llm_gb", "db_gb", "expected_substrings", "forbid_budget_msg"),
+    [
+        (0, 4, ("llm_ram_gb must be >= 1 GiB (got 0 GiB)",), True),
+        (4, 0, ("db_ram_gb must be >= 1 GiB (got 0 GiB)",), True),
+        (
+            0,
+            0,
+            (
+                "llm_ram_gb must be >= 1 GiB (got 0 GiB)",
+                "db_ram_gb must be >= 1 GiB (got 0 GiB)",
+            ),
+            True,
+        ),
+        (
+            0,
+            22,
+            (
+                "llm_ram_gb must be >= 1 GiB (got 0 GiB)",
+                "Budget exceeded by 2 GiB (limit=24 GiB)",
+            ),
+            False,
+        ),
+    ],
+)
+def test_verify_allocation_reports_zero_ram_without_negative_overflow(
+    llm_gb: int,
+    db_gb: int,
+    expected_substrings: tuple[str, ...],
+    forbid_budget_msg: bool,
+) -> None:
+    prop = AllocationProposal(
+        node="hippo",
+        llm_ram_gb=llm_gb,
+        db_ram_gb=db_gb,
+        total_budget_gb=24,
+        reserve_gb=4,
+    )
+    verdict = verify_allocation(prop)
+
+    assert verdict.status == "UNSAT"
+    assert verdict.slack_gb is None
+    assert verdict.counterexample is not None
+    assert "Budget exceeded by -" not in verdict.counterexample
+    if forbid_budget_msg:
+        assert "Budget exceeded" not in verdict.counterexample
+    for snippet in expected_substrings:
+        assert snippet in verdict.counterexample

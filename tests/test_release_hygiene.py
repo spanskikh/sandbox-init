@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -8,9 +9,25 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
+SKIP_DIRS: frozenset[str] = frozenset(
+    {
+        ".git",
+        ".venv",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".hypothesis",
+        "__pycache__",
+        "audits",
+        "logs",
+        "data",
+        "build",
+    }
+)
+
 # Forbidden patterns in tracked repository files prior to public release
 FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("WORKSTATION_HOME_PATH", re.compile(r"/home/" r"serg(?:/|\b)")),
+    ("WORKSTATION_HOME_PATH", re.compile(r"/(?:home|Users)/[A-Za-z0-9._-]+/")),
     ("PRIVATE_KEY_HEADER", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
     ("OPENAI_OR_SK_TOKEN", re.compile(r"\bsk-[A-Za-z0-9]{20,}\b")),
     ("GITHUB_PAT_TOKEN", re.compile(r"\b(?:ghp|gho|github_pat)_[A-Za-z0-9_]{20,}\b")),
@@ -29,20 +46,31 @@ FORBIDDEN_TRACKED_SUFFIXES: tuple[str, ...] = (
 
 
 def _git_tracked_files() -> list[Path]:
-    proc = subprocess.run(
-        ["git", "ls-files", "-z"],
-        cwd=REPO_ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    rel_paths = [p for p in proc.stdout.split("\x00") if p]
-    return [REPO_ROOT / p for p in rel_paths]
+    if (REPO_ROOT / ".git").exists() and shutil.which("git") is not None:
+        proc = subprocess.run(
+            ["git", "ls-files", "-z"],
+            cwd=REPO_ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        rel_paths = [p for p in proc.stdout.split("\x00") if p]
+        return [REPO_ROOT / p for p in rel_paths]
+
+    found: list[Path] = []
+    for path in sorted(REPO_ROOT.rglob("*")):
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(REPO_ROOT).parts
+        if any(part in SKIP_DIRS or part.endswith(".egg-info") for part in rel_parts):
+            continue
+        found.append(path)
+    return found
 
 
 def test_no_secrets_pii_or_forbidden_artifacts_in_tracked_files() -> None:
     tracked = _git_tracked_files()
-    assert len(tracked) >= 10, "Expected tracked repository files from git ls-files"
+    assert len(tracked) >= 10, "Expected tracked repository files for hygiene scan"
 
     violations: list[str] = []
     for path in tracked:
@@ -72,12 +100,14 @@ def test_staged_ci_and_publish_script_ready_for_public_promotion() -> None:
     assert '.venv/bin/pytest -v -m "not integration"' in script_text
     assert "git mv docs/ci/ci.yml .github/workflows/ci.yml" in script_text
 
-    # Before public promotion, CI stays staged in docs/ci/ci.yml
-    if not active_ci.exists():
-        assert staged_ci.is_file(), "Missing staged CI blueprint docs/ci/ci.yml"
-        ci_text = staged_ci.read_text(encoding="utf-8")
-    else:
+    if active_ci.is_file():
         ci_text = active_ci.read_text(encoding="utf-8")
+    elif staged_ci.is_file():
+        ci_text = staged_ci.read_text(encoding="utf-8")
+    elif not (REPO_ROOT / ".git").exists():
+        pytest.skip("CI workflow file absent outside git checkout")
+    else:
+        pytest.fail("Missing .github/workflows/ci.yml and docs/ci/ci.yml")
 
     for expected_step in (
         "ruff check src tests",
@@ -91,7 +121,14 @@ def test_staged_ci_and_publish_script_ready_for_public_promotion() -> None:
 @pytest.mark.parametrize(
     ("code", "sample"),
     [
-        ("WORKSTATION_HOME_PATH", "ARTIFACT: /home/" + "serg/projects/sandbox-init/logs/run.log"),
+        (
+            "WORKSTATION_HOME_PATH",
+            "ARTIFACT: /home/" + "runner/projects/sandbox-init/logs/run.log",
+        ),
+        (
+            "WORKSTATION_HOME_PATH",
+            "ARTIFACT: /Users/" + "runner/projects/sandbox-init/logs/run.log",
+        ),
         ("PRIVATE_KEY_HEADER", "-----BEGIN OPENSSH " + "PRIVATE KEY-----"),
         ("OPENAI_OR_SK_TOKEN", "api_key = 'sk-" + "proj1234567890abcdefghij'"),
         ("GITHUB_PAT_TOKEN", "token = 'ghp_" + "1234567890abcdefghijklmnop'"),

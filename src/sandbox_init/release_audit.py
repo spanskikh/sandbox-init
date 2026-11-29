@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import ast
 import re
+import shutil
 import subprocess
 import tomllib
 from collections.abc import Sequence
@@ -28,7 +29,9 @@ SKIP_DIRS: frozenset[str] = frozenset(
         ".pytest_cache",
         ".mypy_cache",
         ".ruff_cache",
+        ".hypothesis",
         "__pycache__",
+        "audits",
         "logs",
         "data",
     }
@@ -41,7 +44,9 @@ FORBIDDEN_TRACKED_SUFFIXES: tuple[str, ...] = (
     ".stderr",
     ".env",
 )
-CYRILLIC_CHECK_SUFFIXES: frozenset[str] = frozenset({".md", ".toml", ".yml", ".yaml", ".sh"})
+CYRILLIC_CHECK_SUFFIXES: frozenset[str] = frozenset(
+    {".md", ".py", ".toml", ".yml", ".yaml", ".sh"}
+)
 
 _HOME_PAT = "/" + "home/" + r"[A-Za-z0-9._-]+/"
 _USERS_PAT = "/" + "Users/" + r"[A-Za-z0-9._-]+/"
@@ -58,7 +63,7 @@ LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("GITHUB_PAT_TOKEN", re.compile(_GH_PAT)),
     ("AWS_ACCESS_KEY", re.compile(_AWS_PAT)),
 )
-CYRILLIC_RE = re.compile(r"[\u0410-\u042f\u0430-\u044f\u0401\u0451]")
+CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
 BUG_ID_RE = re.compile(r"\bBUG-\d{3}\b")
 CAPA_ID_RE = re.compile(r"\bCAPA-\d{3}\b")
 FEAT_ID_RE = re.compile(r"\bFEAT-\d{3}\b")
@@ -103,7 +108,7 @@ class ReleaseAuditReport(BaseModel):
 
 
 def _list_repo_files(repo_dir: Path) -> list[Path]:
-    if (repo_dir / ".git").exists():
+    if (repo_dir / ".git").exists() and shutil.which("git") is not None:
         proc = subprocess.run(
             ["git", "ls-files", "-z"],
             cwd=repo_dir,
@@ -112,14 +117,18 @@ def _list_repo_files(repo_dir: Path) -> list[Path]:
             text=True,
         )
         rels = [p for p in proc.stdout.split("\x00") if p]
-        return [repo_dir / p for p in rels if (repo_dir / p).is_file()]
+        return [
+            repo_dir / p
+            for p in rels
+            if (repo_dir / p).is_file() and "audits" not in Path(p).parts
+        ]
 
     found: list[Path] = []
     for path in sorted(repo_dir.rglob("*")):
         if not path.is_file():
             continue
         rel_parts = path.relative_to(repo_dir).parts
-        if any(part in SKIP_DIRS for part in rel_parts):
+        if any(part in SKIP_DIRS or part.endswith(".egg-info") for part in rel_parts):
             continue
         found.append(path)
     return found

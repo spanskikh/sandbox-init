@@ -19,23 +19,23 @@
 | **Test & Static QA** | `pytest`, `hypothesis`, `mypy`, `ruff` | Python `>=3.12` | Unit/contract/property test execution, `--strict` static type checking, lint enforcement. |
 
 ## 3. Dev Tools and Environment
-- **Operating System & Compute Topology:** Calculate Linux Desktop (KDE, Kernel `6.18+`) running on dual Intel Core i5-9500 (6C/6T, AVX2) workstation nodes (`24 GiB` and `16 GiB` DDR4 RAM) over dedicated Gigabit Ethernet.
-- **Local Inference & Storage:** Local `Ollama` daemon (`127.0.0.1:11434`) for offline LLM rubric checks; NVMe/SATA SSD storage with `zram` swap compression.
-- **Authoring & Diagramming:** `Emacs` (`org-babel`), `VS Code`, `Mermaid` live-validated architecture diagrams, `git` with branch-per-CR workflow (`--no-ff` merges).
-- **CI/CD & Artifact Pipeline:** GitHub Actions (`.github/workflows/ci.yml`) executing `ruff`, `mypy --strict`, `pytest -m "not integration"`, and `cyclonedx-py` SBOM generation.
+- **Operating System & Compute Topology:** Calculate Linux Desktop (KDE, Kernel `6.18+`) running on dual Intel Core i5-9500 (6C/6T, AVX2) workstation nodes (`hippo` `24 GiB` and `rhino` `16 GiB` DDR4 RAM reference cluster profile) over dedicated Gigabit Ethernet, plus standalone non-root `python:3.12-slim` Docker containers (`FEAT-011`, `CAPA-015`).
+- **Local Inference & Storage:** Local `Ollama` daemon (`127.0.0.1:11434`) for offline LLM CEGIS and rubric checks; NVMe/SATA SSD storage with `zram` swap compression; embedded thread-safe `DuckDB` (`BUG-009`).
+- **Packaging & Tooling:** PEP 517 `setuptools>=68` (`setuptools.build_meta`), `pyproject.toml` `src/` layout, `Mermaid` live-validated architecture diagrams, `git` with branch-per-CR workflow (`--no-ff` merges), and `agy` CLI (`FastMCP`-native).
+- **CI/CD & Artifact Pipeline:** GitHub Actions (`.github/workflows/ci.yml`) executing `ruff check src tests`, `mypy src tests --strict`, `pytest -v -m "not integration"`, and PEP 610-sanitized `cyclonedx-py` SBOM verification/upload.
 
 ## 4. Processes and Procedures
-- **Change Request (CR) Traceability:** Every feature or invariant change is tracked end-to-end across `RELEASES.md`, `CHANGELOG.md`, `docs/ARCHITECTURE.md`, and `docs/dev-log/YYYYMMDD-HHMMSS_cr-XXX_<slug>.(py|md)`.
-- **Private-First Release Gate (`DEVPROCESS.md`):** New repositories and major milestones are validated locally against `tests/test_release_hygiene.py` (blocking secrets, PII, local host paths, and runtime artifacts) prior to public GitHub visibility or CI activation.
-- **Corrective & Preventive Action (`CAPA`):** Root-cause defects and defect-escape prevention rules are formally cataloged in `docs/DEFECTS_AND_CAPA.md` (`BUG-XXX` / `CAPA-XXX`).
-- **Release Closure Protocol:** Each release closes with a structured retrospective (`docs/releases/vX.Y.Z-retrospective.md`) capturing lessons learned, rejected ideas, and unlucky probe-runs.
+- **Change Request (CR) Traceability:** Every feature or invariant change is tracked end-to-end across `spanskikh/RELEASES.md`, `CHANGELOG.md`, `docs/ARCHITECTURE.md`, and `docs/dev-log/YYYYMMDD-HHMMSS_cr-XXX_<slug>.(py|md)`.
+- **Private-First Release & Hygiene Gate (`DEVPROCESS.md`, `CAPA-014..016`):** Repositories are validated locally and in Docker against `tests/test_release_hygiene.py` (generic `/(?:home|Users)/[A-Za-z0-9._-]+/` path leak blocking, secrets, PII, and runtime artifacts) and `sandbox_init.release_audit` (full-tree `*.py`/`*.md` Cyrillic scan and `<= 85` char string literal AST checks).
+- **Corrective & Preventive Action (`CAPA-001..016`):** Root-cause defects (`BUG-001..014`) and defect-escape prevention rules are formally cataloged in `spanskikh/docs/DEFECTS_AND_CAPA.md`, backed by the Two-Phase Black-Box Audit Gate (`CAPA-014`).
+- **Release Closure Protocol:** Each release closes with a structured retrospective (`spanskikh/docs/releases/vX.Y.Z-retrospective.md`), synchronized `pyproject.toml` version (`CAPA-011`), and logged `./scripts/run_logged.sh` verification evidence.
 
 ## 5. Test Approach, Tools, Environment & Metrics
 - **Verification Pyramid:**
-  1. *Static & Hygiene Gates:* `ruff check`, `mypy --strict` (`16` source files, `0` issues), `tests/test_release_hygiene.py`.
-  2. *Formal & Property Oracles:* `Z3` resource invariant checks + `Hypothesis` property fuzzing + seeded documentation defect counterexamples (`9` parametrized defect classes).
-  3. *Protocol & Integration Gates:* `FastMCP` `stdio` JSON-RPC client contract tests + `@pytest.mark.integration` live `Ollama` rubric audit (`>= 4/5` threshold).
-- **Empirical Baseline Metrics (`v0.6.0` -> `v0.7.0`):**
-  - **Offline Fast Suite:** `30 passed` (`< 3.5 s` on local CPU), `0` type errors across `16` source files.
-  - **Defect Detection Precision:** `100%` catch rate on seeded documentation/hygiene counterexamples (`MISSING_REQUIRED_FILE`, `LANGUAGE_DRIFT_CYRILLIC`, `PLACEHOLDER_LEAK`, `BROKEN_MERMAID_BLOCK`, `BROKEN_RELATIVE_LINK`).
-  - **Supply Chain:** `100%` CI builds produce a validated `CycloneDX` JSON SBOM artifact.
+  1. *Static & Hygiene Gates:* `ruff check src tests` (`0` errors), `mypy src tests --strict` (`32` files: `14` `src/` + `18` `tests/`, `0` issues), `tests/test_release_hygiene.py`, `tests/test_release_audit.py`, and `tests/test_docs_quality.py` (`13` parametrized documentation defect classes including `*.py` Cyrillic and duplicate `CHANGELOG.md` headers).
+  2. *Formal, Property & Concurrency Oracles:* `Z3` single-node (`llm_ram_gb >= 1`, `db_ram_gb >= 1`, budget overflow) and cross-node invariant proofs, `200` `Hypothesis` property cases (`150` cluster topologies + `50` `/proc/meminfo` memory telemetry profiles), `httpx.MockTransport` CEGIS loop tests, and `ThreadPoolExecutor` + `duckdb.IOException` fault-injection tests (`BUG-009`).
+  3. *Multi-Agent Protocol, Adversarial & UAT Gates:* `FastMCP` `stdio` JSON-RPC client contract tests (`check_cluster_allocation`, `check_cluster_plan`, `synthesize_valid_allocation`, `record_node_memory_telemetry`), 4-hop Supervisor/Worker chain with W3C `trace_id` and 5-scenario Golden Trace replay, 25-case deterministic adversarial payload regression suite (`0` false `SAT` escapes), 5-scenario Business UAT suite (`UAT-1..UAT-5`), and `@pytest.mark.integration` live `Ollama`/`PostgreSQL` checks (`3` live tests).
+- **Empirical Baseline Metrics (`v0.10.2`):**
+  - **Offline Fast Suite (`pytest -v -m "not integration"`):** `83 passed, 3 deselected` (`0` `ruff` errors, `0` `mypy --strict` issues across `32` source/test files).
+  - **Defect Detection Precision:** `100%` catch rate on `13` seeded documentation/hygiene counterexamples, `7` seeded secret/host-path leak fixtures, seeded `*.py` Cyrillic & `> 85` char string literal AST checks, and `25/25` deterministic adversarial payload regressions (`false_sat_escapes=0`).
+  - **Supply Chain:** `100%` deterministic two-run `CycloneDX` SBOM reproducibility with zero `file://`, `/home/`, or `/Users/` leakage (`sandbox_init.sbom`).

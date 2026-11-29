@@ -17,6 +17,7 @@ COPY src/ ./src/
 COPY tests/ ./tests/
 COPY docs/ ./docs/
 COPY scripts/ ./scripts/
+COPY .github/ ./.github/
 
 RUN pip install --upgrade pip \
     && pip install --no-cache-dir ".[dev]" \

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -142,13 +143,17 @@ def test_orchestrator_cli_and_runner_script_dry_run(
     assert out_json["short_circuited"] is True
 
     assert RUNNER_SCRIPT.is_file(), "Missing scripts/run_supervisor_chain.sh"
+    py_dir = str(Path(sys.executable).resolve().parent)
     proc = subprocess.run(
         ["bash", str(RUNNER_SCRIPT), "--dry-run"],
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
         check=False,
+        env={"PATH": f"{py_dir}:/usr/bin:/bin", "PYTHON_BIN": sys.executable},
     )
     assert proc.returncode == 0, f"Dry-run failed: {proc.stderr}"
     assert "=== DRY-RUN SUPERVISOR CHAIN (CR-025) ===" in proc.stdout
     assert "CHAIN=sandbox-init -> abstract-ops -> interview-ops -> hostel-ops" in proc.stdout
+    assert f"PYTHON_BIN={sys.executable}" in proc.stdout
+    assert f"{sys.executable} -m sandbox_init.orchestrator" in proc.stdout

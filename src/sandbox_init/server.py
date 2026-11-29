@@ -15,7 +15,11 @@ from sandbox_init.topology import resolve_topology_config
 from sandbox_init.verifier import verify_allocation, verify_cluster_plan
 
 mcp = FastMCP("neuro-symbolic-verifier")
-DB_PATH = str(resolve_topology_config().audit_db_path)
+
+
+def resolve_audit_db_path() -> str:
+    """Resolve AUDIT_DB_PATH dynamically at request time via topology config."""
+    return str(resolve_topology_config().audit_db_path)
 
 
 @mcp.tool()
@@ -35,7 +39,7 @@ def check_cluster_allocation(
         reserve_gb=reserve_gb,
     )
     verdict: VerificationVerdict = verify_allocation(proposal)
-    store = AuditStore(DB_PATH)
+    store = AuditStore(resolve_audit_db_path())
     try:
         store.record(verdict)
     finally:
@@ -71,7 +75,11 @@ def check_cluster_plan(
 @mcp.tool()
 async def synthesize_valid_allocation(goal: str, max_iters: int = 5) -> dict[str, object]:
     """Run CEGIS synthesis loop with local Ollama until Z3 returns SAT."""
-    result = await run_cegis_loop(goal=goal, db_path=DB_PATH, max_iters=max_iters)
+    result = await run_cegis_loop(
+        goal=goal,
+        db_path=resolve_audit_db_path(),
+        max_iters=max_iters,
+    )
     return {
         "converged": result.converged,
         "iterations": result.iterations,
@@ -87,7 +95,7 @@ def record_node_memory_telemetry(
 ) -> dict[str, object]:
     """Collect live /proc/meminfo telemetry, check headroom, and persist to DuckDB."""
     snap = collect_memory_snapshot(node=node, min_headroom_gb=min_headroom_gb)  # type: ignore[arg-type]
-    store = AuditStore(DB_PATH)
+    store = AuditStore(resolve_audit_db_path())
     try:
         store.record_snapshot(snap)
     finally:

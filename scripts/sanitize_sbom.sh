@@ -44,19 +44,23 @@ else
   REPOS=("sandbox-init")
 fi
 
+OUT_DIR="${SBOM_OUT_DIR:-${ROOT_DIR}/logs}"
+
 if [ "${DRY_RUN}" -eq 1 ]; then
   echo "=== DRY-RUN SBOM SANITIZER (CR-026) ==="
   echo "PROJECTS_DIR=${PROJECTS_DIR}"
+  echo "PYTHON_BIN=${PYTHON_BIN}"
+  echo "OUT_DIR=${OUT_DIR}"
   echo "REPOS=${REPOS[*]}"
   if [ "${#SBOM_ARGS[@]}" -eq 0 ]; then
-    echo "CMD: ./scripts/run_logged.sh cr026_sanitize_sbom -- .venv/bin/python -m sandbox_init.sbom --generate --output ${PROJECTS_DIR}/tmp/sandbox-init.sbom.cdx.json --verify --format summary"
+    echo "CMD: ./scripts/run_logged.sh cr026_sanitize_sbom -- ${PYTHON_BIN} -m sandbox_init.sbom --generate --output ${OUT_DIR}/sandbox-init.sbom.cdx.json --verify --format summary"
   else
-    echo "CMD: ./scripts/run_logged.sh cr026_sanitize_sbom -- .venv/bin/python -m sandbox_init.sbom ${SBOM_ARGS[*]}"
+    echo "CMD: ./scripts/run_logged.sh cr026_sanitize_sbom -- ${PYTHON_BIN} -m sandbox_init.sbom ${SBOM_ARGS[*]}"
   fi
   exit 0
 fi
 
-mkdir -p "${PROJECTS_DIR}/tmp"
+mkdir -p "${OUT_DIR}"
 
 if [ "${ALL_REPOS}" -eq 1 ] && [ "${#SBOM_ARGS[@]}" -eq 0 ]; then
   OVERALL_EXIT=0
@@ -66,7 +70,7 @@ if [ "${ALL_REPOS}" -eq 1 ] && [ "${#SBOM_ARGS[@]}" -eq 0 ]; then
       echo "WARN: skipping missing repository ${repo_name}" >&2
       continue
     fi
-    out_file="${PROJECTS_DIR}/tmp/${repo_name}.sbom.cdx.json"
+    out_file="${OUT_DIR}/${repo_name}.sbom.cdx.json"
     task_slug="cr026_sbom_${repo_name//-/_}"
     (
       cd "${ROOT_DIR}" || exit 1
@@ -91,7 +95,7 @@ if [ "${#SBOM_ARGS[@]}" -eq 0 ]; then
   SBOM_ARGS=(
     "--generate"
     "--output"
-    "${PROJECTS_DIR}/tmp/sandbox-init.sbom.cdx.json"
+    "${OUT_DIR}/sandbox-init.sbom.cdx.json"
     "--verify"
     "--format"
     "summary"

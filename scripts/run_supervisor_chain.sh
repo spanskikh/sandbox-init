@@ -40,8 +40,9 @@ fi
 if [ "${DRY_RUN}" -eq 1 ]; then
   echo "=== DRY-RUN SUPERVISOR CHAIN (CR-025) ==="
   echo "PROJECTS_DIR=${PROJECTS_DIR}"
+  echo "PYTHON_BIN=${PYTHON_BIN}"
   echo "CHAIN=sandbox-init -> abstract-ops -> interview-ops -> hostel-ops"
-  echo "CMD: ./scripts/run_logged.sh cr025_supervisor_chain -- .venv/bin/python -m sandbox_init.orchestrator ${ORCH_ARGS[*]}"
+  echo "CMD: ./scripts/run_logged.sh cr025_supervisor_chain -- ${PYTHON_BIN} -m sandbox_init.orchestrator ${ORCH_ARGS[*]}"
   exit 0
 fi
 

@@ -7,10 +7,25 @@
 Engineering teams running local LLMs, vector stores, and transactional databases on modest hardware face three recurring operational risks: out-of-memory (OOM) outages from invalid workload placement, unverified multi-agent handoffs that allow unsafe proposals to mutate state, and leaky supply-chain artifacts (`CycloneDX` SBOMs exposing local build paths).
 
 `sandbox-init` solves these problems deterministically with **zero paid cloud API dependencies**:
-- **Formal Capacity Governance (`Z3` + `Pydantic v2`):** Mathematically proves single-node and cross-node (`hippo` 24 GiB + `rhino` 16 GiB) RAM allocations (`SAT` / `UNSAT` with counterexamples) before deployment.
-- **Multi-Agent Verification Supervisor (`FastMCP` `stdio`):** Orchestrates 4-hop neuro-symbolic checks across cluster capacity, RBAC policy compliance, grounded CV fact-checking, and triple-entry hospitality accounting with W3C `trace_id` correlation and offline Golden Trace replay.
-- **Adversarial & Supply-Chain Readiness:** Executes a 25-attack `PyRIT`-style red-teaming gate (`0` false `SAT` escapes), a 5-scenario Business UAT suite, and deterministic `CycloneDX` PEP 610 `file://` SBOM sanitization.
-- **Thread-Safe Local Telemetry (`DuckDB`):** Persists verification verdicts, host `/proc/meminfo` headroom snapshots, orchestration spans, and red-team audits with automatic parent directory bootstrap and per-path locking (`BUG-009`).
+- **Formal Capacity Governance (`Z3` + `Pydantic v2`):** Mathematically proves single-node (configurable `total_budget_gb`) and cross-node reference cluster profile (`hippo` 24 GiB + `rhino` 16 GiB) RAM allocations (`SAT` / `UNSAT` with counterexamples) before deployment.
+- **Multi-Agent Verification Supervisor (`FastMCP` `stdio`):** Orchestrates 4-hop neuro-symbolic checks across cluster capacity plus three reference portfolio domain workers (RBAC policy compliance, grounded CV fact-checking, and triple-entry hospitality accounting) with W3C `trace_id` correlation and offline Golden Trace replay.
+- **Adversarial & Supply-Chain Readiness:** Executes a 25-case deterministic adversarial payload regression suite verifying Z3 fail-closed invariance under malformed/prompt-injected fields (`0` false `SAT` escapes), a 5-scenario Business UAT suite, and deterministic `CycloneDX` PEP 610 `file://` SBOM sanitization.
+- **Thread-Safe Local Telemetry (`DuckDB`):** Persists verification verdicts, host `/proc/meminfo` headroom snapshots, orchestration spans, and adversarial regression audits with automatic parent directory bootstrap and per-path locking (`BUG-009`).
+
+## Quick Input -> Output Example (`Z3` Verifier)
+
+```python
+from sandbox_init.contracts import AllocationProposal
+from sandbox_init.verifier import verify_allocation
+
+bad = AllocationProposal(node="rhino", llm_ram_gb=10, db_ram_gb=4, total_budget_gb=16)
+print(verify_allocation(bad).model_dump(exclude={"proposal"}))
+# {'status': 'UNSAT', 'slack_gb': None, 'counterexample': 'Budget exceeded by 2 GiB (limit=16 GiB)'}
+
+ok = AllocationProposal(node="rhino", llm_ram_gb=8, db_ram_gb=4, total_budget_gb=16)
+print(verify_allocation(ok).model_dump(exclude={"proposal"}))
+# {'status': 'SAT', 'slack_gb': 0, 'counterexample': None}
+```
 
 ## Standalone Offline Quickstart & Demo (`FEAT-011`)
 
@@ -27,7 +42,7 @@ PYTHONPATH=src .venv/bin/python -m sandbox_init.orchestrator --scenario all --fo
 
 # Run offline QA verification gates (logged to logs/)
 ./scripts/run_logged.sh qa_ruff -- .venv/bin/ruff check src tests
-./scripts/run_logged.sh qa_mypy -- .venv/bin/mypy --strict src
+./scripts/run_logged.sh qa_mypy -- .venv/bin/mypy src tests --strict
 ./scripts/run_logged.sh qa_pytest -- .venv/bin/pytest -v -m "not integration"
 ```
 
@@ -64,7 +79,7 @@ To keep quality claims auditable (`CAPA-014`), `sandbox-init` strictly separates
 
 | Suite / Mode | Command | LLM / Network Dependency | What Is Proven |
 | :--- | :--- | :--- | :--- |
-| **Offline CI & Unit/Contract Gate** | `.venv/bin/pytest -v -m "not integration"` | **None** (`httpx.MockTransport` for CEGIS tests; offline `FastMCP` `stdio` workers for supervisor/red-team/UAT) | Real Z3 SMT proofs (`SAT`/`UNSAT`), 200+ `Hypothesis` randomized topologies, thread-safe `DuckDB` concurrency (`BUG-009`), JSON-RPC `FastMCP` schemas, Golden Trace determinism, 25/25 adversarial blocks, and `CycloneDX` SBOM hygiene. |
+| **Offline CI & Unit/Contract Gate** | `.venv/bin/pytest -v -m "not integration"` | **None** (`httpx.MockTransport` for CEGIS tests; offline `FastMCP` `stdio` workers for supervisor/adversarial/UAT) | Real Z3 SMT proofs (`SAT`/`UNSAT`), 200 `Hypothesis` property cases (150 cluster topologies + 50 memory telemetry profiles), thread-safe `DuckDB` concurrency (`BUG-009`), JSON-RPC `FastMCP` schemas, Golden Trace determinism, 25/25 deterministic adversarial blocks, and `CycloneDX` SBOM hygiene. |
 | **Live Cluster & LLM Integration Gate** | `./scripts/run_integration.sh` (`pytest -v -m integration`) | **Live local `Ollama` + `PostgreSQL`** (`hippo` + `rhino` tunnel) | Live PostgreSQL v3 wire handshake, live `Ollama` model availability and `/proc/meminfo` headroom persistence, and grammar-constrained live LLM-as-a-Judge documentation rubric (`>= 4/5`). Live latency and CEGIS convergence depend on host CPU/RAM. |
 
 ## Verification Loop Architecture
@@ -75,19 +90,19 @@ flowchart LR
     PYD -->|Linear & Boolean Constraints| Z3[Z3 SMT Solver]
     Z3 -->|SAT: Valid Plan| DUCK[(DuckDB Audit Log)]
     Z3 -->|UNSAT + Counterexample| LLM
-    HYP[Hypothesis Property Tests] -.->|150+ Random Topologies| Z3
+    HYP[Hypothesis Property Tests] -.->|200 Property Cases| Z3
 ```
 
-## Formal Invariants (Z3)
+## Formal Invariants (Z3 — Reference Cluster Profile)
 
-- **Node Memory Budgets:** `h_llm + h_db + h_res <= 24 GiB` (`h_res >= 4 GiB`) and `r_llm + r_db + r_res <= 16 GiB` (`r_res >= 3 GiB`).
+- **Node Memory Budgets (`hippo` / `rhino` reference profile):** `h_llm + h_db + h_res <= 24 GiB` (`h_res >= 4 GiB`) and `r_llm + r_db + r_res <= 16 GiB` (`r_res >= 3 GiB`).
 - **Anti-Affinity on `rhino`:** `Implies(r_llm > 6, r_db <= 4)` — prevents OOM when co-locating database and model workloads.
 - **Dev Headroom:** Guarantees at least one node retains `>= 4 GiB` free RAM for builds and test suites.
 
 ## MCP Tools (`FastMCP` / `stdio`)
 
 - `check_cluster_allocation` — Validates single-node RAM allocation via Z3 and logs verdict to `DuckDB`.
-- `check_cluster_plan` — Cross-node formal verification of `hippo` + `rhino` resource plan.
+- `check_cluster_plan` — Cross-node formal verification of the `hippo` + `rhino` reference cluster profile.
 - `synthesize_valid_allocation` — Bounded CEGIS loop (`Ollama` + Z3) synthesizing a valid cluster placement.
 - `record_node_memory_telemetry` — Parses `/proc/meminfo`, checks headroom budget, and logs snapshot to `DuckDB`.
 
@@ -100,7 +115,7 @@ flowchart LR
 # Cross-repo FastMCP stdio Supervisor/Worker Z3 chain (CR-025)
 ./scripts/run_supervisor_chain.sh --scenario all --format summary
 
-# PyRIT-style adversarial red-teaming gate (CR-030)
+# 25-case deterministic adversarial payload regression suite (CR-030)
 ./scripts/run_redteam_gate.sh --format summary
 
 # End-to-End Business UAT suite (CR-031)
@@ -112,11 +127,11 @@ flowchart LR
 
 ## Cluster Repository Map & Governance (Single Source of Truth)
 
-- **System Design & ADRs:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Standalone & two-node topology, ADRs, risk matrix, and verification scope.
+- **System Design & ADRs:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Standalone & two-node reference topology, ADRs, risk matrix, and verification scope.
 - **Engineering Profile Dossier:** [`docs/ENGINEERING_PROFILE.md`](docs/ENGINEERING_PROFILE.md) — Standardized 5-section competence, stack, process, and QA metrics specification.
-- **Domain 1 — Policy & Compliance Auditor:** [`spanskikh/abstract-ops`](https://github.com/spanskikh/abstract-ops) — Formal Z3 verification of RBAC/underwriting rule-sets via CEGIS.
-- **Domain 2 — Grounded Hybrid RAG & Fact-Checker:** [`spanskikh/interview-ops`](https://github.com/spanskikh/interview-ops) — `pgvector` + `tsvector` RRF search with Z3 SSOT anti-hallucination gate.
-- **Domain 3 — Triple-Entry Transactional Ledger:** [`spanskikh/hostel-ops`](https://github.com/spanskikh/hostel-ops) — Triple-entry accounting, anti-overbooking, and housekeeping state machine.
+- **Reference Domain 1 — Policy & Compliance Auditor:** [`spanskikh/abstract-ops`](https://github.com/spanskikh/abstract-ops) — Formal Z3 verification of RBAC/underwriting rule-sets via CEGIS.
+- **Reference Domain 2 — Grounded Hybrid RAG & Fact-Checker:** [`spanskikh/interview-ops`](https://github.com/spanskikh/interview-ops) — `pgvector` + `tsvector` RRF search with Z3 SSOT anti-hallucination gate.
+- **Reference Domain 3 — Triple-Entry Transactional Ledger:** [`spanskikh/hostel-ops`](https://github.com/spanskikh/hostel-ops) — Triple-entry accounting, anti-overbooking, and housekeeping state machine.
 
 Cluster-wide engineering standards, release roadmaps, and CAPA records are maintained centrally in [`spanskikh/spanskikh`](https://github.com/spanskikh/spanskikh) (`CAPA-004` / `CR-020`):
 - [Engineering & AI-Assisted Development Process (`DEVPROCESS.md`)](https://github.com/spanskikh/spanskikh/blob/main/DEVPROCESS.md)

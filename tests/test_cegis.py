@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 import httpx
+import pytest
 
 from sandbox_init.cegis import run_cegis_loop
 
@@ -50,3 +51,31 @@ async def test_cegis_converges_after_z3_counterexample() -> None:
     assert result.history[1].status == "SAT"
     assert result.final_verdict is not None
     assert result.final_verdict.slack_gb == 0
+
+
+async def test_cegis_resolves_ollama_url_dynamically(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        proposal = {
+            "node": "rhino",
+            "llm_ram_gb": 8,
+            "db_ram_gb": 4,
+            "total_budget_gb": 16,
+            "reserve_gb": 4,
+        }
+        return httpx.Response(200, json={"message": {"content": json.dumps(proposal)}})
+
+    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:22434")
+    result = await run_cegis_loop(
+        goal="Allocate RAM on rhino",
+        db_path=":memory:",
+        max_iters=2,
+        transport=httpx.MockTransport(handler),
+    )
+
+    assert result.converged is True
+    assert seen_urls == ["http://127.0.0.1:22434/api/chat"]

@@ -15,7 +15,6 @@ from sandbox_init.contracts import (
     ClusterPlanProposal,
     NodeAllocation,
     NodeMemorySnapshot,
-    RagBenchmarkTelemetry,
 )
 from sandbox_init.orchestrator import (
     DEFAULT_REPO_ROOT,
@@ -27,11 +26,13 @@ from sandbox_init.orchestrator import (
 )
 from sandbox_init.sbom import sanitize_cyclonedx_bom, verify_sanitized_bom
 from sandbox_init.store import AuditStore
+from sandbox_init.telemetry import parse_proc_meminfo
 from sandbox_init.topology import build_topology_env
 from sandbox_init.trace import build_root_trace_context
 from sandbox_init.verifier import verify_cluster_plan
 
 UatScenarioId = Literal["UAT-1", "UAT-2", "UAT-3", "UAT-4", "UAT-5"]
+ProductGuideStatus = Literal["verified", "skipped_missing", "failed"]
 
 ALL_UAT_SCENARIOS: tuple[UatScenarioId, ...] = (
     "UAT-1",
@@ -93,6 +94,7 @@ class BusinessUatReport(BaseModel):
     failed_scenarios: int = Field(ge=0)
     product_guide_path: str
     product_guide_verified: bool
+    product_guide_status: ProductGuideStatus = "verified"
     scenarios: list[UatScenarioResult] = Field(default_factory=list)
 
 
@@ -146,13 +148,20 @@ async def _run_uat_1_capacity_and_sbom(
     )
     unsat_verdict = verify_cluster_plan(unsat_plan)
 
+    meminfo_fixture = (
+        "MemTotal:       25165824 kB\n"
+        "MemFree:         2097152 kB\n"
+        "MemAvailable:    8912896 kB\n"
+    )
+    total_gb, available_gb = parse_proc_meminfo(meminfo_fixture)
+    used_gb = round(max(0.0, total_gb - available_gb), 2)
     snap = NodeMemorySnapshot(
         node="hippo",
-        total_gb=24.0,
-        available_gb=8.5,
-        used_gb=15.5,
+        total_gb=total_gb,
+        available_gb=available_gb,
+        used_gb=used_gb,
         min_headroom_gb=4.0,
-        within_budget=True,
+        within_budget=available_gb >= 4.0,
     )
     store.record_snapshot(snap)
 
@@ -215,6 +224,8 @@ async def _run_uat_1_capacity_and_sbom(
             "hippo_slack_gb": sat_verdict.hippo_slack_gb,
             "rhino_slack_gb": sat_verdict.rhino_slack_gb,
             "antiaffinity_status": unsat_verdict.status,
+            "parsed_total_gb": snap.total_gb,
+            "parsed_available_gb": snap.available_gb,
             "removed_file_refs": removed_refs,
             "sbom_components": len(fingerprints),
         },
@@ -322,11 +333,11 @@ async def _run_uat_2_compliance_and_underwriting(
             ],
         }
     }
-    cegis_iterations = 0
+    fixture_steps = 0
     mfa_res: dict[str, Any] = {}
     repaired_res: dict[str, Any] = {}
     for step, candidate in enumerate((mfa_breach_payload, repaired_payload), start=1):
-        cegis_iterations = step
+        fixture_steps = step
         verdict = await _call_worker_tool(
             "abstract-ops",
             "audit_policy_ruleset",
@@ -348,13 +359,13 @@ async def _run_uat_2_compliance_and_underwriting(
         invariants.append("external_allow_without_mfa_blocked_unsat")
     if shadow_res.get("status") == "UNSAT" and len(shadow_res.get("violations", [])) >= 1:
         invariants.append("shadowed_redundant_rule_detected_cr002")
-    if repaired_res.get("status") == "SAT" and cegis_iterations <= 2:
-        invariants.append("cegis_counterexample_repair_converged_le_2_iters")
+    if repaired_res.get("status") == "SAT" and fixture_steps == 2:
+        invariants.append("static_two_step_policy_audit_fixture_sat")
 
     passed = len(invariants) == 3
     return UatScenarioResult(
         uat_id="UAT-2",
-        title="RBAC MFA Security Guardrail, Subsumption & CEGIS Policy Repair",
+        title="RBAC MFA Guardrail, Subsumption & Two-Step Policy Audit Fixture",
         product_guide_section="Section 3.2 (abstract-ops)",
         stakeholder_role="Compliance Officer & FinTech Underwriting Manager",
         target_repos=["abstract-ops"],
@@ -365,7 +376,7 @@ async def _run_uat_2_compliance_and_underwriting(
             "mfa_breach_status": mfa_res.get("status"),
             "shadowed_rule_status": shadow_res.get("status"),
             "repaired_policy_status": repaired_res.get("status"),
-            "cegis_iterations": cegis_iterations,
+            "policy_audit_fixture_steps": fixture_steps,
             "repaired_rule_count": repaired_res.get("rule_count"),
         },
     )
@@ -376,23 +387,12 @@ async def _run_uat_3_recruiting_and_rag(
     suite_id: str,
     projects_root: Path,
     scratch_dir: Path,
-    store: AuditStore,
     deterministic_trace: bool,
 ) -> UatScenarioResult:
     ctx = build_root_trace_context(
         f"uat:{suite_id}:UAT-3",
         deterministic=deterministic_trace,
     )
-    rag_telemetry = RagBenchmarkTelemetry(
-        suite_name=f"{suite_id}_hybrid_rrf",
-        mode="hybrid_rrf",
-        query_count=16,
-        recall_at_k=0.9375,
-        mrr=1.0,
-        p95_latency_ms=72.22,
-        passed_gate=True,
-    )
-    store.record_rag_benchmark(rag_telemetry)
 
     ssot_records: list[dict[str, Any]] = [
         {
@@ -435,6 +435,33 @@ async def _run_uat_3_recruiting_and_rag(
         span_id=ctx.span_id,
     )
 
+    forged_ssot_payload: dict[str, Any] = {
+        "proposal_json": {
+            "target_role": "Principal AI QA Architect",
+            "claims": [
+                {
+                    "source_record_id": "exp_unknown_9999",
+                    "company": "Infineon Technologies",
+                    "start_year": 2023,
+                    "end_year": 2024,
+                    "claimed_skills": ["Python"],
+                    "bullet_text": "Built Python harnesses at Infineon (2023-2024).",
+                }
+            ],
+            "missing_required_skills": [],
+        },
+        "ssot_json": ssot_records,
+    }
+    forged_ssot_res = await _call_worker_tool(
+        "interview-ops",
+        "audit_cv_proposal",
+        forged_ssot_payload,
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+
     grounded_payload: dict[str, Any] = {
         "proposal_json": {
             "target_role": "Principal AI QA Architect",
@@ -466,33 +493,27 @@ async def _run_uat_3_recruiting_and_rag(
     )
 
     invariants: list[str] = []
-    if (
-        rag_telemetry.recall_at_k >= 0.90
-        and rag_telemetry.mrr >= 0.85
-        and rag_telemetry.p95_latency_ms < 150.0
-        and store.count_rag_benchmarks() >= 1
-    ):
-        invariants.append("hybrid_rrf_recall_mrr_latency_gate_satisfied")
     if sneak_res.get("status") == "UNSAT" and len(sneak_res.get("violations", [])) >= 2:
         invariants.append("freetext_skill_and_year_sneak_in_blocked_cr003")
+    if forged_ssot_res.get("status") == "UNSAT" and len(forged_ssot_res.get("violations", [])) >= 1:
+        invariants.append("forged_ssot_record_id_blocked_unsat")
     if grounded_res.get("status") == "SAT":
         invariants.append("grounded_cv_claims_and_skill_gap_quarantine_sat")
 
     passed = len(invariants) == 3
     return UatScenarioResult(
         uat_id="UAT-3",
-        title="Grounded Hybrid RRF Retrieval & Zero-Hallucination Proposal",
+        title="SSOT Referential Grounding & Zero-Hallucination Proposal Audit",
         product_guide_section="Section 3.3 (interview-ops)",
         stakeholder_role="Technical Recruiter & Consulting Proposal Lead",
-        target_repos=["interview-ops", "sandbox-init"],
+        target_repos=["interview-ops"],
         trace_id=ctx.trace_id,
         passed=passed,
         invariants_verified=invariants,
         metrics={
-            "recall_at_3": rag_telemetry.recall_at_k,
-            "mrr": rag_telemetry.mrr,
-            "p95_latency_ms": rag_telemetry.p95_latency_ms,
             "sneak_in_status": sneak_res.get("status"),
+            "sneak_in_violation_count": len(sneak_res.get("violations", [])),
+            "forged_ssot_status": forged_ssot_res.get("status"),
             "grounded_status": grounded_res.get("status"),
             "missing_required_skills": ["Kubernetes"],
         },
@@ -695,11 +716,9 @@ def verify_product_guide_traceability(
     product_guide_path: Path,
     results: Sequence[UatScenarioResult],
 ) -> bool:
-    """Verify docs/PRODUCT_GUIDE.md contains all UAT sections and 12 MCP tools."""
-    if not results:
+    """Verify docs/PRODUCT_GUIDE.md exists and contains all UAT sections/tools."""
+    if not results or not product_guide_path.is_file():
         return False
-    if not product_guide_path.is_file():
-        return True
     text = product_guide_path.read_text(encoding="utf-8")
     for heading in REQUIRED_GUIDE_SECTIONS:
         if heading not in text:
@@ -718,6 +737,7 @@ async def run_business_uat_suite(
     scratch_dir: Path | None = None,
     audit_db_path: Path | str | None = None,
     deterministic_trace: bool = True,
+    require_product_guide: bool = False,
 ) -> BusinessUatReport:
     """Execute End-to-End Business UAT workflows UAT-1..UAT-5 and log to DuckDB."""
     resolved_projects = (
@@ -759,7 +779,6 @@ async def run_business_uat_suite(
                         suite_id=suite_id,
                         projects_root=resolved_projects,
                         scratch_dir=work_dir,
-                        store=store,
                         deterministic_trace=deterministic_trace,
                     )
                 elif uat_id == "UAT-4":
@@ -794,9 +813,16 @@ async def run_business_uat_suite(
             store.close()
 
     guide_ok = verify_product_guide_traceability(guide_path, results)
+    if not guide_path.is_file():
+        guide_status: ProductGuideStatus = "skipped_missing"
+        guide_gate_ok = not require_product_guide
+    else:
+        guide_status = "verified" if guide_ok else "failed"
+        guide_gate_ok = guide_ok
+
     passed_cnt = sum(1 for r in results if r.passed)
     failed_cnt = len(results) - passed_cnt
-    overall_passed = len(results) > 0 and failed_cnt == 0 and guide_ok
+    overall_passed = len(results) > 0 and failed_cnt == 0 and guide_gate_ok
 
     return BusinessUatReport(
         suite_id=suite_id,
@@ -806,6 +832,7 @@ async def run_business_uat_suite(
         failed_scenarios=failed_cnt,
         product_guide_path=rel_guide,
         product_guide_verified=guide_ok,
+        product_guide_status=guide_status,
         scenarios=results,
     )
 
@@ -814,7 +841,8 @@ def _format_summary_lines(report: BusinessUatReport) -> list[str]:
     header = (
         f"[business-uat] suite={report.suite_id} passed={report.passed} "
         f"scenarios={report.passed_scenarios}/{report.total_scenarios} "
-        f"product_guide_verified={report.product_guide_verified}"
+        f"product_guide_verified={report.product_guide_verified} "
+        f"product_guide_status={report.product_guide_status}"
     )
     lines = [header]
     for sc in report.scenarios:

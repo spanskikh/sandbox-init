@@ -40,11 +40,10 @@ def test_audit_store_bootstraps_nested_parent_directory(
     assert nested_db.parent.is_dir()
     assert nested_db.is_file()
 
-    # Verify FastMCP tool path with AUDIT_DB_PATH in another missing nested dir
+    # Verify FastMCP tool path resolves AUDIT_DB_PATH dynamically at request time
     tool_db = tmp_path / "deep" / "mcp" / "tool_audit.duckdb"
     assert not tool_db.parent.exists()
     monkeypatch.setenv("AUDIT_DB_PATH", str(tool_db))
-    monkeypatch.setattr(server, "DB_PATH", str(tool_db))
     result = server.check_cluster_allocation(
         node="hippo",
         llm_ram_gb=8,

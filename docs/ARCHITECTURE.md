@@ -29,7 +29,7 @@ flowchart TB
     SSH -.-> PG_VEC & PG_TX
 ```
 
-**Container Packaging (`FEAT-011`):** `Dockerfile` builds directly from public `python:3.12-slim` as non-root `USER appuser` (no private base image or `pull_policy: never` requirement). `docker-compose.yml` executes the offline 5-scenario `sandbox_init.orchestrator` demo by default, while `ollama` and `pgvector` live under the opt-in `live-cluster` profile.
+**Container Packaging (`FEAT-011`, `CAPA-015`):** `Dockerfile` builds directly from public `python:3.12-slim` as non-root `USER appuser` using PEP 517 `setuptools.build_meta`, copying `pyproject.toml`, `README.md`, `CHANGELOG.md`, `src/`, `tests/`, `docs/`, `scripts/`, and `.github/` so `docker compose run --rm verifier pytest -v -m "not integration"` succeeds offline. `docker-compose.yml` executes the offline 5-scenario `sandbox_init.orchestrator` demo by default with `extra_hosts: ["host.docker.internal:host-gateway"]` and `topology.py`-aligned env defaults, while `ollama` and `pgvector` (with `pg_isready` healthcheck) live under the opt-in `live-cluster` profile.
 
 ## 2. Architecture Decision Records (ADR)
 
@@ -44,10 +44,10 @@ flowchart TB
 
 | Risk Category | Implemented Mitigation | Verification Gate |
 | :--- | :--- | :--- |
-| **Out-of-Memory (OOM) & Invalid Placement** | Z3 single-node and cross-node (`hippo` 24 GiB / `rhino` 16 GiB) RAM & anti-affinity proofs plus `/proc/meminfo` headroom telemetry (`CR-001`). | `tests/test_verifier.py`, `tests/test_cluster_properties.py` (150 `Hypothesis` cases), `tests/test_telemetry.py`. |
-| **DuckDB Lock Contention & Missing Dir (`BUG-009`)** | Automatic parent directory bootstrap + per-path `threading.Lock` + `duckdb.IOException` retry backoff in `AuditStore`. | `tests/test_bug009_duckdb_concurrency.py` (`ThreadPoolExecutor` stress + retry injection). |
-| **Multi-Agent Handoff & Adversarial Escapes** | 4-hop `FastMCP` `stdio` Supervisor with W3C `trace_id`, short-circuiting on `UNSAT`, Golden Trace replay (`CR-029`), and 25-attack `PyRIT` gate (`CR-030`). | `tests/test_orchestrator.py`, `tests/test_trace_and_replay.py`, `tests/test_redteam_gate.py`, `tests/test_business_uat.py`. |
-| **Supply-Chain & Language/Doc Drift (`CAPA-007`, `CAPA-014`)** | `CycloneDX` PEP 610 `file://` sanitizer (`sandbox_init.sbom`), full-tree `*.md` + `*.py` Cyrillic scanner, duplicate `CHANGELOG.md` header rejection, and secret/path scanner. | `tests/test_sbom_sanitizer.py`, `tests/test_sbom_and_contracts.py`, `tests/test_docs_quality.py`, `tests/test_release_hygiene.py`, `tests/test_release_audit.py`. |
+| **Out-of-Memory (OOM) & Invalid Placement (`BUG-014`)** | Z3 single-node (explicit `llm_ram_gb >= 1`, `db_ram_gb >= 1`, and budget-overflow counterexamples) and cross-node reference cluster profile (`hippo` 24 GiB / `rhino` 16 GiB) RAM & anti-affinity proofs plus `/proc/meminfo` headroom telemetry (`CR-001`). | `tests/test_verifier.py`, `tests/test_cluster_properties.py` (150 `Hypothesis` topologies), `tests/test_telemetry.py` (50 `Hypothesis` memory profiles). |
+| **DuckDB Lock Contention & Missing Dir (`BUG-009`)** | Automatic parent directory bootstrap + per-path `threading.Lock` + `duckdb.IOException` retry backoff in `AuditStore`, plus request-time `AUDIT_DB_PATH` / `OLLAMA_URL` resolution (`BUG-014`). | `tests/test_bug009_duckdb_concurrency.py` (`ThreadPoolExecutor` stress + retry injection), `tests/test_cegis.py`. |
+| **Multi-Agent Handoff & Adversarial Escapes** | 4-hop `FastMCP` `stdio` Supervisor with W3C `trace_id`, short-circuiting on `UNSAT`, Golden Trace replay (`CR-029`), and 25-case deterministic adversarial payload regression suite verifying Z3 fail-closed invariance under malformed/prompt-injected fields (`CR-030`). | `tests/test_orchestrator.py`, `tests/test_trace_and_replay.py`, `tests/test_redteam_gate.py`, `tests/test_business_uat.py`. |
+| **Supply-Chain & Language/Doc Drift (`CAPA-007`, `CAPA-014..016`)** | `CycloneDX` PEP 610 `file://` sanitizer (`sandbox_init.sbom`), full-tree `*.md` + `*.py` Cyrillic scanner (`[\u0400-\u04FF]` in `release_audit.py` and `test_docs_quality.py`), duplicate `CHANGELOG.md` header rejection, and generic `/(?:home|Users)/[A-Za-z0-9._-]+/` path/secret scanner. | `tests/test_sbom_sanitizer.py`, `tests/test_sbom_and_contracts.py`, `tests/test_docs_quality.py`, `tests/test_release_hygiene.py`, `tests/test_release_audit.py`. |
 | **Live LLM Timeout & Schema Drift (`CAPA-006`)** | JSON Schema grammar-constrained decoding (`model_json_schema()`, `temperature=0.0`, `timeout=180.0s`) and `Ollama` warmup preflight (`FEAT-002`). | `tests/test_topology.py` (mocked warmup) & `@pytest.mark.integration` live cluster checks. |
 
 ## 4. Verification Modes & QA Summary

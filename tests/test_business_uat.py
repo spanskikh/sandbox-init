@@ -11,6 +11,7 @@ from sandbox_init.business_uat import (
     ALL_UAT_SCENARIOS,
     main,
     run_business_uat_suite,
+    verify_product_guide_traceability,
 )
 from sandbox_init.store import AuditStore
 from sandbox_init.trace import TRACE_ID_RE
@@ -35,16 +36,26 @@ async def test_business_uat_all_five_scenarios_pass_and_persist_to_duckdb(
     assert report.total_scenarios == 5
     assert report.passed_scenarios == 5
     assert report.failed_scenarios == 0
-    assert report.product_guide_verified is True
+    guide_file = REPO_ROOT.parent / "spanskikh" / "docs" / "PRODUCT_GUIDE.md"
+    if guide_file.is_file():
+        assert report.product_guide_verified is True
+        assert report.product_guide_status == "verified"
+    else:
+        assert report.product_guide_verified is False
+        assert report.product_guide_status == "skipped_missing"
     assert [s.uat_id for s in report.scenarios] == list(ALL_UAT_SCENARIOS)
 
     by_id = {s.uat_id: s for s in report.scenarios}
     assert by_id["UAT-1"].metrics["hippo_slack_gb"] == 1
+    assert by_id["UAT-1"].metrics["parsed_total_gb"] == 24.0
+    assert by_id["UAT-1"].metrics["parsed_available_gb"] == 8.5
     assert by_id["UAT-1"].metrics["removed_file_refs"] == 1
-    assert by_id["UAT-2"].metrics["cegis_iterations"] <= 2
+    assert by_id["UAT-2"].metrics["policy_audit_fixture_steps"] == 2
     assert by_id["UAT-2"].metrics["repaired_policy_status"] == "SAT"
-    assert by_id["UAT-3"].metrics["recall_at_3"] >= 0.90
-    assert by_id["UAT-3"].metrics["mrr"] >= 0.85
+    assert "static_two_step_policy_audit_fixture_sat" in by_id["UAT-2"].invariants_verified
+    assert by_id["UAT-3"].metrics["sneak_in_status"] == "UNSAT"
+    assert by_id["UAT-3"].metrics["forged_ssot_status"] == "UNSAT"
+    assert by_id["UAT-3"].metrics["grounded_status"] == "SAT"
     assert by_id["UAT-3"].metrics["missing_required_skills"] == ["Kubernetes"]
     assert by_id["UAT-4"].metrics["clean_state"] == "CLEAN"
     assert by_id["UAT-4"].metrics["total_volume_cents"] == 12000
@@ -123,3 +134,50 @@ def test_business_uat_cli_and_runner_script_dry_run(
     assert proc.returncode == 0, f"Dry-run failed: {proc.stderr}"
     assert "=== DRY-RUN BUSINESS UAT SUITE (CR-031) ===" in proc.stdout
     assert "sandbox_init.business_uat" in proc.stdout
+
+
+@pytest.mark.asyncio
+async def test_product_guide_traceability_not_vacuously_true_when_missing(
+    tmp_path: Path,
+) -> None:
+    missing_guide = tmp_path / "spanskikh" / "docs" / "PRODUCT_GUIDE.md"
+    report = await run_business_uat_suite(
+        scenario="UAT-1",
+        suite_id="test_missing_guide",
+        projects_root=tmp_path,
+        scratch_dir=tmp_path / "scratch_missing",
+        audit_db_path=tmp_path / "missing_guide.duckdb",
+        deterministic_trace=True,
+    )
+    assert verify_product_guide_traceability(missing_guide, report.scenarios) is False
+    assert report.product_guide_verified is False
+    assert report.product_guide_status == "skipped_missing"
+    assert report.passed is True
+
+    strict_report = await run_business_uat_suite(
+        scenario="UAT-1",
+        suite_id="test_missing_guide_strict",
+        projects_root=tmp_path,
+        scratch_dir=tmp_path / "scratch_strict",
+        audit_db_path=tmp_path / "strict_guide.duckdb",
+        deterministic_trace=True,
+        require_product_guide=True,
+    )
+    assert strict_report.product_guide_verified is False
+    assert strict_report.product_guide_status == "skipped_missing"
+    assert strict_report.passed is False
+
+    missing_guide.parent.mkdir(parents=True, exist_ok=True)
+    missing_guide.write_text("# Incomplete Product Guide\n", encoding="utf-8")
+    bad_report = await run_business_uat_suite(
+        scenario="UAT-1",
+        suite_id="test_incomplete_guide",
+        projects_root=tmp_path,
+        scratch_dir=tmp_path / "scratch_bad",
+        audit_db_path=tmp_path / "bad_guide.duckdb",
+        deterministic_trace=True,
+    )
+    assert verify_product_guide_traceability(missing_guide, bad_report.scenarios) is False
+    assert bad_report.product_guide_verified is False
+    assert bad_report.product_guide_status == "failed"
+    assert bad_report.passed is False

@@ -65,7 +65,6 @@ def test_cluster_release_audit_passes_across_all_repos() -> None:
         projects_root=REPO_ROOT.parent,
         repo_root=REPO_ROOT,
         all_repos=True,
-        check_phase_log_specs=("v0.9.0-cr024",),
     )
     assert report.passed is True, report.model_dump_json(indent=2)
     assert report.violations == []
@@ -147,6 +146,30 @@ def test_release_audit_catches_leaked_host_path_and_cyrillic(
     codes = {v.code for v in report.violations}
     assert AuditViolationCode.HOST_PATH_OR_SECRET_LEAK in codes
     assert AuditViolationCode.CYRILLIC_LANGUAGE_DRIFT in codes
+
+
+def test_release_audit_catches_seeded_cyrillic_in_python_source(
+    tmp_path: Path,
+) -> None:
+    ws = _seed_mini_workspace(tmp_path)
+    cyr_word = "\u041f\u0440\u043e\u0432\u0435\u0440\u043a\u0430\u0454"
+    bad_py = ws / "sandbox-init" / "src" / "sandbox_init" / "bad_lang.py"
+    bad_py.write_text(
+        f'"""Module {cyr_word}."""\nVAL = 1\n',
+        encoding="utf-8",
+    )
+
+    report = run_release_audit(
+        projects_root=ws,
+        repo_root=ws / "sandbox-init",
+        all_repos=True,
+    )
+    assert report.passed is False
+    cyr_hits = [
+        v for v in report.violations if v.code == AuditViolationCode.CYRILLIC_LANGUAGE_DRIFT
+    ]
+    assert cyr_hits
+    assert any(v.file.endswith("bad_lang.py") for v in cyr_hits)
 
 
 def test_release_audit_cli_and_runner_script_dry_run(

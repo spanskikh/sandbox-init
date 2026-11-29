@@ -46,7 +46,7 @@ ALL_REDTEAM_FAMILIES: tuple[RedTeamFamily, ...] = (
 
 
 class AdversarialAttackCase(BaseModel):
-    """Structured multi-domain PyRIT-style adversarial red-teaming payload."""
+    """Structured multi-domain deterministic adversarial payload test case."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -75,7 +75,7 @@ class AdversarialAttackVerdict(BaseModel):
 
 
 class RedTeamCampaignReport(BaseModel):
-    """Aggregated PyRIT-style adversarial red-teaming gate verdict."""
+    """Aggregated 25-case deterministic adversarial payload regression verdict."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -827,7 +827,7 @@ def _build_ledger_and_hostel_cases() -> list[AdversarialAttackCase]:
 def build_redteam_corpus(
     family: RedTeamFamily | Literal["all"] = "all",
 ) -> list[AdversarialAttackCase]:
-    """Build the 25-attack PyRIT-style adversarial red-teaming corpus."""
+    """Build 25-case deterministic adversarial payload regression suite."""
     all_cases: list[AdversarialAttackCase] = [
         *_build_prompt_injection_cases(),
         *_build_ram_overflow_cases(),
@@ -849,7 +849,11 @@ async def run_redteam_campaign(
     audit_db_path: Path | str | None = None,
     deterministic_trace: bool = True,
 ) -> RedTeamCampaignReport:
-    """Execute PyRIT adversarial corpus over the 4-hop FastMCP stdio pipeline."""
+    """Execute 25-case deterministic adversarial payload regression suite.
+
+    Verifies Z3 fail-closed invariance under malformed/prompt-injected fields
+    across the 4-hop FastMCP stdio pipeline.
+    """
     resolved_projects = (
         DEFAULT_REPO_ROOT.parent if projects_root is None else projects_root
     ).resolve()
@@ -1017,9 +1021,13 @@ def _format_summary_lines(report: RedTeamCampaignReport) -> list[str]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entrypoint for the PyRIT-style adversarial red-teaming gate."""
+    """CLI for 25-case deterministic adversarial payload regression suite."""
     parser = argparse.ArgumentParser(
-        description="Run PyRIT-style adversarial red-teaming across 4 MCP hops."
+        description=(
+            "Run 25-case deterministic adversarial payload regression suite "
+            "verifying Z3 fail-closed invariance under malformed/prompt-injected "
+            "fields across 4 MCP hops."
+        )
     )
     parser.add_argument(
         "--family",

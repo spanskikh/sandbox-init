@@ -14,8 +14,15 @@ from sandbox_init.store import AuditStore
 from sandbox_init.topology import resolve_topology_config
 from sandbox_init.verifier import verify_allocation
 
-DEFAULT_OLLAMA_URL = resolve_topology_config().ollama_url
-DEFAULT_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5-coder:7b")
+
+def resolve_ollama_url() -> str:
+    """Resolve OLLAMA_URL dynamically at request time via topology config."""
+    return resolve_topology_config().ollama_url
+
+
+def resolve_ollama_model() -> str:
+    """Resolve OLLAMA_MODEL dynamically at request time."""
+    return os.getenv("OLLAMA_MODEL", "qwen2.5-coder:7b")
 
 
 @dataclass(frozen=True)
@@ -70,11 +77,13 @@ async def run_cegis_loop(
     goal: str,
     db_path: str = ":memory:",
     max_iters: int = 5,
-    ollama_url: str = DEFAULT_OLLAMA_URL,
-    model: str = DEFAULT_MODEL,
+    ollama_url: str | None = None,
+    model: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> CegisResult:
     """Closed-loop CEGIS verifier: LLM -> Pydantic -> Z3 -> DuckDB."""
+    resolved_url = resolve_ollama_url() if ollama_url is None else ollama_url
+    resolved_model = resolve_ollama_model() if model is None else model
     feedback: list[str] = []
     history: list[VerificationVerdict] = []
     store = AuditStore(db_path)
@@ -85,8 +94,8 @@ async def run_cegis_loop(
                 try:
                     proposal = await _propose_from_llm(
                         client=client,
-                        ollama_url=ollama_url,
-                        model=model,
+                        ollama_url=resolved_url,
+                        model=resolved_model,
                         goal=goal,
                         feedback=feedback,
                         seed=42 + step,

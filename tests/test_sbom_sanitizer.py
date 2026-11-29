@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -190,14 +191,19 @@ def test_cli_json_and_summary_modes(tmp_path: Path, capsys: pytest.CaptureFixtur
 
 def test_sanitize_sbom_script_dry_run() -> None:
     assert RUNNER_SCRIPT.is_file(), "Missing scripts/sanitize_sbom.sh"
+    py_dir = str(Path(sys.executable).resolve().parent)
     proc = subprocess.run(
         ["bash", str(RUNNER_SCRIPT), "--dry-run"],
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
         check=False,
+        env={"PATH": f"{py_dir}:/usr/bin:/bin", "PYTHON_BIN": sys.executable},
     )
     assert proc.returncode == 0, f"Dry-run failed: {proc.stderr}"
     assert "=== DRY-RUN SBOM SANITIZER (CR-026) ===" in proc.stdout
     assert "REPOS=sandbox-init" in proc.stdout
     assert "sandbox_init.sbom" in proc.stdout
+    assert f"PYTHON_BIN={sys.executable}" in proc.stdout
+    assert f"{sys.executable} -m sandbox_init.sbom" in proc.stdout
+    assert f"{REPO_ROOT}/logs/sandbox-init.sbom.cdx.json" in proc.stdout
