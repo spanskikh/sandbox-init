@@ -7,6 +7,8 @@
         "compose",
         "-f",
         "${workspaceFolder}/docker-compose.yml",
+        "--profile",
+        "mcp",
         "run",
         "-i",
         "-T",
@@ -15,7 +17,7 @@
         "FASTMCP_SHOW_CLI_BANNER=false",
         "-e",
         "NO_COLOR=1",
-        "verifier"
+        "mcp-server"
       ]
     }
   }

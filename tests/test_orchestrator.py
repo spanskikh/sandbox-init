@@ -29,8 +29,8 @@ async def test_supervisor_chain_end_to_end_sat(tmp_path: Path) -> None:
     )
     assert report.overall_status == "SAT"
     assert report.short_circuited is False
-    assert report.completed_hops == 4
-    assert report.total_tools_discovered == 12
+    assert report.completed_hops == 5
+    assert report.total_tools_discovered == 19
     assert report.disjoint_tool_namespace is True
     assert len(report.trace_id) == 32
     assert len(report.root_span_id) == 16
@@ -40,6 +40,7 @@ async def test_supervisor_chain_end_to_end_sat(tmp_path: Path) -> None:
         ("abstract-ops", "audit_policy_ruleset"),
         ("interview-ops", "audit_cv_proposal"),
         ("hostel-ops", "audit_hostel_checkin"),
+        ("logistics-ops", "verify_slotting"),
     ]
     actual_order = [(h.repo, h.tool_name) for h in report.hops]
     assert actual_order == expected_order
@@ -60,6 +61,7 @@ async def test_supervisor_chain_end_to_end_sat(tmp_path: Path) -> None:
         ("abstract-ops", 2, 6),
         ("interview-ops", 3, 9),
         ("hostel-ops", 4, 12),
+        ("logistics-ops", 5, 19),
     ],
 )
 async def test_supervisor_chain_short_circuits_on_each_unsat_hop(
@@ -102,9 +104,9 @@ async def test_supervisor_chain_no_short_circuit_collects_all_verdicts(
     )
     assert report.overall_status == "UNSAT"
     assert report.short_circuited is False
-    assert report.completed_hops == 4
-    assert report.total_tools_discovered == 12
-    assert [h.status for h in report.hops] == ["SAT", "UNSAT", "SAT", "SAT"]
+    assert report.completed_hops == 5
+    assert report.total_tools_discovered == 19
+    assert [h.status for h in report.hops] == ["SAT", "UNSAT", "SAT", "SAT", "SAT"]
     assert len(report.hops[1].violations) >= 1
 
 
@@ -121,8 +123,8 @@ async def test_supervisor_chain_fallback_when_siblings_missing(
         short_circuit=True,
     )
     assert report.overall_status == "SAT"
-    assert report.completed_hops == 4
-    assert report.total_tools_discovered == 12
+    assert report.completed_hops == 5
+    assert report.total_tools_discovered == 19
     assert report.disjoint_tool_namespace is True
 
 
@@ -133,7 +135,7 @@ def test_orchestrator_cli_and_runner_script_dry_run(
     assert rc_summary == 0
     out_summary = capsys.readouterr().out.strip().splitlines()
     assert len(out_summary) == 1
-    assert "[sat] overall=SAT hops=4/4 tools=12 disjoint=True" in out_summary[0]
+    assert "[sat] overall=SAT hops=5/5 tools=19 disjoint=True" in out_summary[0]
 
     rc_json = main(["--scenario", "unsat-sandbox", "--format", "json"])
     assert rc_json == 0
@@ -141,6 +143,18 @@ def test_orchestrator_cli_and_runner_script_dry_run(
     assert out_json["overall_status"] == "UNSAT"
     assert out_json["completed_hops"] == 1
     assert out_json["short_circuited"] is True
+
+    rc_strict_unsat = main(
+        ["--scenario", "unsat-sandbox", "--strict-exit", "--format", "summary"]
+    )
+    assert rc_strict_unsat == 1
+    capsys.readouterr()
+
+    rc_strict_sat = main(
+        ["--scenario", "sat", "--strict-exit", "--format", "summary"]
+    )
+    assert rc_strict_sat == 0
+    capsys.readouterr()
 
     assert RUNNER_SCRIPT.is_file(), "Missing scripts/run_supervisor_chain.sh"
     py_dir = str(Path(sys.executable).resolve().parent)
@@ -154,6 +168,10 @@ def test_orchestrator_cli_and_runner_script_dry_run(
     )
     assert proc.returncode == 0, f"Dry-run failed: {proc.stderr}"
     assert "=== DRY-RUN SUPERVISOR CHAIN (CR-025) ===" in proc.stdout
-    assert "CHAIN=sandbox-init -> abstract-ops -> interview-ops -> hostel-ops" in proc.stdout
+    expected_chain = (
+        "CHAIN=sandbox-init -> abstract-ops -> "
+        "interview-ops -> hostel-ops -> logistics-ops"
+    )
+    assert expected_chain in proc.stdout
     assert f"PYTHON_BIN={sys.executable}" in proc.stdout
     assert f"{sys.executable} -m sandbox_init.orchestrator" in proc.stdout

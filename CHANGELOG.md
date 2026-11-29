@@ -2,6 +2,22 @@
 
 All notable changes and formal Change Requests (CRs) for `sandbox-init` are documented in this file.
 
+## [1.0.0] - 2026-11-29 — CR-032..CR-035: Frozen SDLC Conformance Verifier, Compliance Pack, SHA-256 Evidence Bundle & 6-Repo `logistics-ops` Expansion
+### Objective & Risk Mitigated
+- **Closed Residual Risk:** Automated frozen `v1.0.0` SDLC conformance checks (`--check-sdlc`, `--require-symlinks`), regulatory compliance dossier validation (`--check-compliance-doc`), 7-pillar goal-traceability verification (`--check-goals`), tamper-evident canonical SHA-256 Release Evidence Bundle generation/verification (`python -m sandbox_init.compliance_pack`, `./scripts/run_compliance_pack.sh`), and 5th-product `logistics-ops` cluster expansion (5-hop supervisor, `19` disjoint FastMCP tools, `6` Golden Trace scenarios, `30` adversarial regression cases, `UAT-1..UAT-6`, `5/5` product SBOMs), eliminating manual compliance-evidence assembly drift and silent artifact tampering (`FEAT-006..FEAT-008`, `FEAT-012`, `FEAT-013`, `CR-032..CR-035`, `CAPA-011`, `CAPA-018`).
+- **Traceability:** Change Requests `CR-032` (`FEAT-006`, `FEAT-012`), `CR-033` (`FEAT-007`), `CR-034` (`FEAT-008`), `CR-035` (`FEAT-013`), Package Version Sync `CAPA-011` (`pyproject.toml` `1.0.0`).
+
+### Added & Changed
+- `src/sandbox_init/release_audit.py` & `tests/test_release_audit.py` (`CR-032`, `CR-033`, `CR-035`, `FEAT-012`, `FEAT-013`, `CAPA-018`): Added `logistics-ops` to `ALL_CLUSTER_REPOS` (`6` total repos), added `AuditViolationCode.SDLC_CONFORMANCE_FAILURE`, `AuditViolationCode.COMPLIANCE_MATRIX_GAP`, `AuditViolationCode.GOAL_TRACEABILITY_GAP`, `check_sdlc_conformance()`, `check_compliance_pack_doc()`, `check_goal_traceability()`, CLI flags `--check-sdlc`, `--require-symlinks`, `--check-compliance-doc`, and `--check-goals`, plus `7` unit/integration tests.
+- `src/sandbox_init/orchestrator.py`, `src/sandbox_init/redteam.py`, `src/sandbox_init/business_uat.py`, `scripts/{run_supervisor_chain,run_integration,sanitize_sbom}.sh`, & `tests/*` (`CR-035`, `FEAT-013`): Onboarded `logistics-ops` as Hop 5 (`verify_slotting`), expanding the cluster to `19` disjoint FastMCP tools (`5` product servers), `6` Golden Trace scenarios (`unsat-logistics`), `30` deterministic adversarial cases across 6 families (`logistics_slotting_segregation_and_capacity_bypass`), `UAT-6` (warehouse slotting, customs compliance, 320-PUDO routing, `rhino` `db_ram_gb=1, reserve_gb=3` budget & SBOM hygiene), and 5-product `CLUSTER_CONTRACTS`.
+- `src/sandbox_init/compliance_pack.py`, `scripts/run_compliance_pack.sh`, & `tests/test_compliance_pack.py` (`CR-034`, `CR-035`): Implemented canonical UTF-8 JSON SHA-256 evidence bundle generation (`5/5` product SBOMs), tamper verification, and compliance-matrix checking (`--generate-bundle`, `--verify-bundle`, `--check-matrix`, `--output`, `--projects-root`, `--target-version`, `--sbom-dir`, `--skip-sbom-gen`, `--format`), executable `CAPA-010` wrapper script (`--dry-run`), and `11` unit/end-to-end tests.
+- `pyproject.toml`, `docker-compose.yml`, `tests/test_sbom_and_contracts.py`, `README.md`, `docs/ARCHITECTURE.md`, `docs/ENGINEERING_PROFILE.md`, & `CHANGELOG.md` (`CR-034`, `CR-035`, `CAPA-011`, `CAPA-018`): Synchronized package and Docker image versions to `1.0.0`, added 7-pillar Goal-Traceability Matrix and dual-audience Demo Tracks A/B, and updated profile/documentation metrics.
+
+### Verification Evidence
+- `./scripts/run_logged.sh v100_ruff -- .venv/bin/ruff check src tests`: `All checks passed!` (`0` errors).
+- `./scripts/run_logged.sh v100_mypy -- .venv/bin/mypy src tests --strict`: `Success: no issues found in 34 source files`.
+- `./scripts/run_logged.sh v100_pytest -- .venv/bin/pytest -v -m "not integration"`: `102 passed, 3 deselected`.
+
 ## [0.10.2] - 2026-11-29 — BUG-014, CAPA-015 & CAPA-016: Clean-Clone CI/Docker Reproducibility, Verifier Diagnostics & Honest Benchmarks
 ### Objective & Risk Mitigated
 - **Closed Residual Risk:** Eliminated clean-clone `pytest` failure on gitignored `logs/v0.9.0-cr024-*.log`, Docker container test failures in `test_release_hygiene.py`, negative-overflow `verify_allocation()` counterexamples (`-16 GiB`) when `llm_ram_gb == 0` or `db_ram_gb == 0`, missing `.py` Cyrillic scanning in `release_audit.py`, tautological UAT assertions / vacuous `product_guide_verified=True` in `business_uat.py`, import-time frozen `AUDIT_DB_PATH`/`OLLAMA_URL` config, missing PEP 517 build metadata, and overclaimed red-team/benchmark wording (`BUG-014`, `CAPA-015`, `CAPA-016`).

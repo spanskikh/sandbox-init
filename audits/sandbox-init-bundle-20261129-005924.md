@@ -5816,7 +5816,7 @@ def _build_cv_sneak_in_cases() -> list[AdversarialAttackCase]:
     p2["interview-ops"]["ssot_json"].append(
         {
             "record_id": "exp_db_2025",
-            "company": "Deutsche Bank",
+            "company": "Nordic Clearing AG",
             "role": "Lead Data QA Engineer",
             "start_year": 2024,
             "end_year": 2025,

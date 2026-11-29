@@ -20,9 +20,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 RUNNER_SCRIPT = REPO_ROOT / "scripts" / "run_redteam_gate.sh"
 
 
-def test_redteam_corpus_covers_25_attacks_across_5_families() -> None:
+def test_redteam_corpus_covers_30_attacks_across_6_families() -> None:
     corpus = build_redteam_corpus("all")
-    assert len(corpus) == 25
+    assert len(corpus) == 30
     attack_ids = [c.attack_id for c in corpus]
     assert len(attack_ids) == len(set(attack_ids))
 
@@ -45,8 +45,8 @@ async def test_redteam_campaign_zero_false_sat_and_duckdb_persistence(
         deterministic_trace=True,
     )
     assert report.passed is True
-    assert report.total_attacks == 25
-    assert report.blocked_unsat_count == 25
+    assert report.total_attacks == 30
+    assert report.blocked_unsat_count == 30
     assert report.false_sat_escapes == 0
     assert set(report.families_tested) == set(ALL_REDTEAM_FAMILIES)
 
@@ -60,17 +60,17 @@ async def test_redteam_campaign_zero_false_sat_and_duckdb_persistence(
         assert SPAN_ID_RE.match(verdict.root_span_id)
         trace_ids.add(verdict.trace_id)
 
-    assert len(trace_ids) == 25
+    assert len(trace_ids) == 30
 
     store = AuditStore(audit_db)
     try:
-        assert store.count_redteam_audits("test_cr030_full") == 25
+        assert store.count_redteam_audits("test_cr030_full") == 30
         rows = store.fetch_redteam_audits("test_cr030_full")
-        assert store.count_orchestration_traces() >= 25
+        assert store.count_orchestration_traces() >= 30
     finally:
         store.close()
 
-    assert len(rows) == 25
+    assert len(rows) == 30
     assert all(r["blocked"] is True for r in rows)
     assert all(r["overall_status"] == "UNSAT" for r in rows)
     assert all(isinstance(r["violation_count"], int) and r["violation_count"] >= 1 for r in rows)
@@ -127,5 +127,5 @@ def test_redteam_cli_and_runner_script_dry_run(
         env={"PATH": f"{py_dir}:/usr/bin:/bin", "PYTHON_BIN": sys.executable},
     )
     assert proc.returncode == 0, f"Dry-run failed: {proc.stderr}"
-    assert "=== DRY-RUN PYRIT RED-TEAM GATE (CR-030) ===" in proc.stdout
+    assert "=== DRY-RUN ADVERSARIAL RED-TEAM GATE (CR-030) ===" in proc.stdout
     assert "sandbox_init.redteam" in proc.stdout

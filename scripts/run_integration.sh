@@ -39,7 +39,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "${ALL_REPOS}" -eq 1 ]; then
-  REPOS=("sandbox-init" "abstract-ops" "interview-ops" "hostel-ops")
+  REPOS=("sandbox-init" "abstract-ops" "interview-ops" "hostel-ops" "logistics-ops")
 else
   REPOS=("sandbox-init")
 fi
@@ -47,7 +47,11 @@ fi
 OVERALL_EXIT=0
 
 for repo_name in "${REPOS[@]}"; do
-  target_repo="${PROJECTS_DIR}/${repo_name}"
+  if [ "${repo_name}" = "sandbox-init" ] && [ ! -d "${PROJECTS_DIR}/${repo_name}" ]; then
+    target_repo="${ROOT_DIR}"
+  else
+    target_repo="${PROJECTS_DIR}/${repo_name}"
+  fi
   if [ ! -d "${target_repo}" ]; then
     echo "WARN: skipping missing repository ${repo_name}" >&2
     continue

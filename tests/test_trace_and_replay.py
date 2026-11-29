@@ -67,23 +67,24 @@ async def test_supervisor_chain_persists_correlated_traces_to_duckdb(
         audit_db_path=trace_db,
     )
     assert report.overall_status == "SAT"
-    assert len(report.hops) == 4
+    assert len(report.hops) == 5
     span_ids = {h.span_id for h in report.hops}
-    assert len(span_ids) == 4
+    assert len(span_ids) == 5
 
     store = AuditStore(trace_db)
     try:
-        assert store.count_orchestration_traces(report.trace_id) == 4
+        assert store.count_orchestration_traces(report.trace_id) == 5
         rows = store.fetch_orchestration_traces(report.trace_id)
     finally:
         store.close()
 
-    assert len(rows) == 4
+    assert len(rows) == 5
     assert [r["repo"] for r in rows] == [
         "sandbox-init",
         "abstract-ops",
         "interview-ops",
         "hostel-ops",
+        "logistics-ops",
     ]
     for idx, row in enumerate(rows):
         assert row["trace_id"] == report.trace_id
@@ -147,12 +148,12 @@ def test_orchestrator_cli_record_and_verify_golden_modes(
     rc_rec = main(["--record-golden", str(out_file), "--format", "summary"])
     assert rc_rec == 0
     rec_out = capsys.readouterr().out.strip()
-    assert "[golden-record] scenarios=5 schema=1.0" in rec_out
+    assert "[golden-record] scenarios=6 schema=1.0" in rec_out
     assert out_file.is_file()
 
     rc_ver = main(["--verify-golden", str(out_file), "--format", "json"])
     assert rc_ver == 0
     ver_payload = json.loads(capsys.readouterr().out)
     assert ver_payload["passed"] is True
-    assert ver_payload["scenarios_verified"] == 5
+    assert ver_payload["scenarios_verified"] == 6
     assert ver_payload["mismatches"] == []

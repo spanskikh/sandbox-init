@@ -8,9 +8,50 @@ Engineering teams running local LLMs, vector stores, and transactional databases
 
 `sandbox-init` solves these problems deterministically with **zero paid cloud API dependencies**:
 - **Formal Capacity Governance (`Z3` + `Pydantic v2`):** Mathematically proves single-node (configurable `total_budget_gb`) and cross-node reference cluster profile (`hippo` 24 GiB + `rhino` 16 GiB) RAM allocations (`SAT` / `UNSAT` with counterexamples) before deployment.
-- **Multi-Agent Verification Supervisor (`FastMCP` `stdio`):** Orchestrates 4-hop neuro-symbolic checks across cluster capacity plus three reference portfolio domain workers (RBAC policy compliance, grounded CV fact-checking, and triple-entry hospitality accounting) with W3C `trace_id` correlation and offline Golden Trace replay.
-- **Adversarial & Supply-Chain Readiness:** Executes a 25-case deterministic adversarial payload regression suite verifying Z3 fail-closed invariance under malformed/prompt-injected fields (`0` false `SAT` escapes), a 5-scenario Business UAT suite, and deterministic `CycloneDX` PEP 610 `file://` SBOM sanitization.
+- **Multi-Agent Verification Supervisor (`FastMCP` `stdio`):** Orchestrates 5-hop neuro-symbolic checks across cluster capacity plus four reference portfolio domain workers (RBAC policy compliance, grounded CV fact-checking, triple-entry hospitality accounting, and 3-node logistics slotting/customs/routing — `19` disjoint FastMCP tools) with W3C `trace_id` correlation and offline Golden Trace replay (`6` scenarios).
+- **Adversarial, Compliance Pack & Supply-Chain Readiness (`v1.0.0`):** Executes a 30-case deterministic adversarial payload regression suite across 6 attack families verifying Z3 fail-closed invariance under malformed/prompt-injected fields (`0` false `SAT` escapes), a 6-scenario Business UAT suite (`UAT-1..UAT-6`), frozen SDLC, compliance-dossier, and 7-pillar goal-traceability audits (`sandbox_init.release_audit --check-sdlc --check-compliance-doc --check-goals`), tamper-evident SHA-256 Release Evidence Bundles (`sandbox_init.compliance_pack`, `./scripts/run_compliance_pack.sh`), and deterministic `CycloneDX` PEP 610 `file://` SBOM sanitization across all 5 product repos.
 - **Thread-Safe Local Telemetry (`DuckDB`):** Persists verification verdicts, host `/proc/meminfo` headroom snapshots, orchestration spans, and adversarial regression audits with automatic parent directory bootstrap and per-path locking (`BUG-009`).
+
+## Goal-Traceability Matrix
+
+| Explicit Business & Technical Goals | Implicit Constraints & Non-Claims | Success Criteria (Exit Gates) | Risks & Mitigations | Tests & Metrics |
+| :--- | :--- | :--- | :--- | :--- |
+| **Prevent OOM crashes & unsafe multi-agent state handoffs** for platform engineers and AI QA leads by proving node RAM + anti-affinity invariants (`Z3`) and gating 5-hop `FastMCP` orchestration (`19` disjoint tools). | **Local-first, zero paid cloud APIs at runtime;** `hippo` `24 GiB` (`>= 4 GiB` reserve) / `rhino` `16 GiB` (`>= 3 GiB` reserve), Docker `mem_limit: 1g`. **Non-Claims:** offline `MockTransport` verifies solver/plumbing (not live LLM accuracy); compliance bundles provide engineering readiness evidence, not legal certification. | `0` false `SAT` escapes across `30/30` adversarial payloads; `6/6` Golden Trace replays (`0` mismatches); `6/6` Business UATs; `0` `ruff`/`mypy --strict`/release-audit violations across all 6 repos; deterministic two-run `CycloneDX` SBOM with `0` `/home/` leaks. | **OOM / negative-overflow diagnostics** -> Z3 `< 1` & budget proofs; **DuckDB lock collisions** -> per-path `threading.Lock` + backoff; **Adversarial bypass** -> fail-closed 5-hop Z3 gate; **Evidence tampering** -> canonical SHA-256 bundle verifier. | `102` offline + `3/3` live tests (`tests/test_verifier.py`, `test_cluster_properties.py`, `test_orchestrator.py`, `test_redteam_gate.py`, `test_business_uat.py`, `test_release_audit.py`, `test_compliance_pack.py`), `200` `Hypothesis` cases, `0` escapes. |
+
+## External Demo Scenarios
+
+### Demo Track A: Business / Hiring Manager
+
+**Goal (60–120 seconds, zero paid API keys):** Confirm that an AI-assisted infrastructure planner cannot trigger out-of-memory outages, allow unverified multi-agent proposals through a pipeline, or ship tampered compliance evidence.
+
+1. **What fails without this gate:** An LLM deployment assistant suggests placing a `10 GiB` model and `4 GiB` database onto a `16 GiB` node (violating the `3 GiB` OS reserve) or lets a malicious downstream proposal skip verification, causing production downtime and audit failures.
+2. **Run one self-contained offline check:** Execute `docker compose up --build` (or `.venv/bin/python -m sandbox_init.orchestrator --scenario all --format summary`).
+3. **Inspect deterministic business evidence:** The runner prints `6/6` scenarios (`1` valid plan approved as `SAT`; `5` unsafe capacity, policy, hallucination, ledger, and logistics slotting proposals blocked fail-closed as `UNSAT` with exact counterexamples and correlated trace IDs). Next, run `./scripts/run_business_uat.sh --scenario all --format summary` and `./scripts/run_redteam_gate.sh --format summary` to confirm `6/6` stakeholder workflows pass and `30/30` simulated attacks are blocked with `0` escapes—delivering auditable risk reduction at zero cloud inference cost.
+
+### Demo Track B: Technical / Systems Architect
+
+Reproduce the full neuro-symbolic verification stack (`Z3`, `FastMCP` `stdio`, Golden Trace replay, adversarial corpus, pre-release SDLC/goal-traceability audit, and SHA-256 compliance bundle tamper check) offline:
+
+```bash
+# 1. Verify 5-hop FastMCP stdio orchestration (19 tools), W3C trace_id, and Golden Replay
+PYTHONPATH=src .venv/bin/python -m sandbox_init.orchestrator --scenario all --strict-exit --format summary
+
+# 2. Execute the 30-case deterministic adversarial suite & 6-scenario Business UAT
+./scripts/run_redteam_gate.sh --format summary
+./scripts/run_business_uat.sh --scenario all --format summary
+
+# 3. Run the cluster SDLC, compliance-dossier & 7-pillar goal-traceability audit
+PYTHONPATH=src .venv/bin/python -m sandbox_init.release_audit \
+  --all-repos --projects-root .. --target-version 1.0.0 \
+  --check-sdlc --require-symlinks --check-compliance-doc --check-goals --format summary
+
+# 4. Generate and verify a tamper-evident SHA-256 Release Evidence Bundle
+PYTHONPATH=src .venv/bin/python -m sandbox_init.compliance_pack \
+  --generate-bundle --projects-root .. --target-version 1.0.0 \
+  --output logs/release-evidence-v1.0.0.json --format summary
+PYTHONPATH=src .venv/bin/python -m sandbox_init.compliance_pack \
+  --verify-bundle logs/release-evidence-v1.0.0.json --format summary
+```
 
 ## Quick Input -> Output Example (`Z3` Verifier)
 
@@ -29,7 +70,7 @@ print(verify_allocation(ok).model_dump(exclude={"proposal"}))
 
 ## Standalone Offline Quickstart & Demo (`FEAT-011`)
 
-Run the full 5-scenario neuro-symbolic verification demo immediately with **no paid API keys, no Ollama daemon, and no external PostgreSQL cluster**:
+Run the full 6-scenario neuro-symbolic verification demo immediately with **no paid API keys, no Ollama daemon, and no external PostgreSQL cluster**:
 
 ### Option A — Local Python Virtual Environment
 ```bash
@@ -37,7 +78,7 @@ Run the full 5-scenario neuro-symbolic verification demo immediately with **no p
 python3.12 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 
-# Run standalone offline 4-hop FastMCP + Z3 demo (5 scenarios: 1 SAT + 4 UNSAT)
+# Run standalone offline 5-hop FastMCP + Z3 demo (6 scenarios: 1 SAT + 5 UNSAT)
 PYTHONPATH=src .venv/bin/python -m sandbox_init.orchestrator --scenario all --format summary
 
 # Run offline QA verification gates (logged to logs/)
@@ -48,7 +89,7 @@ PYTHONPATH=src .venv/bin/python -m sandbox_init.orchestrator --scenario all --fo
 
 ### Option B — Standalone Docker Compose (`python:3.12-slim`, Non-Root `appuser`)
 ```bash
-# Build and execute the self-contained offline 5-scenario Z3/FastMCP demo
+# Build and execute the self-contained offline 6-scenario Z3/FastMCP demo
 docker compose up --build
 
 # Run the offline unit, property, MCP contract, and hygiene test suite in Docker
@@ -79,7 +120,7 @@ To keep quality claims auditable (`CAPA-014`), `sandbox-init` strictly separates
 
 | Suite / Mode | Command | LLM / Network Dependency | What Is Proven |
 | :--- | :--- | :--- | :--- |
-| **Offline CI & Unit/Contract Gate** | `.venv/bin/pytest -v -m "not integration"` | **None** (`httpx.MockTransport` for CEGIS tests; offline `FastMCP` `stdio` workers for supervisor/adversarial/UAT) | Real Z3 SMT proofs (`SAT`/`UNSAT`), 200 `Hypothesis` property cases (150 cluster topologies + 50 memory telemetry profiles), thread-safe `DuckDB` concurrency (`BUG-009`), JSON-RPC `FastMCP` schemas, Golden Trace determinism, 25/25 deterministic adversarial blocks, and `CycloneDX` SBOM hygiene. |
+| **Offline CI & Unit/Contract Gate** | `.venv/bin/pytest -v -m "not integration"` | **None** (`httpx.MockTransport` for CEGIS tests; offline `FastMCP` `stdio` workers for supervisor/adversarial/UAT) | Real Z3 SMT proofs (`SAT`/`UNSAT`), 200 `Hypothesis` property cases (150 cluster topologies + 50 memory telemetry profiles), thread-safe `DuckDB` concurrency (`BUG-009`), JSON-RPC `FastMCP` schemas, Golden Trace determinism (`6/6`), 30/30 deterministic adversarial blocks, and `CycloneDX` SBOM hygiene. |
 | **Live Cluster & LLM Integration Gate** | `./scripts/run_integration.sh` (`pytest -v -m integration`) | **Live local `Ollama` + `PostgreSQL`** (`hippo` + `rhino` tunnel) | Live PostgreSQL v3 wire handshake, live `Ollama` model availability and `/proc/meminfo` headroom persistence, and grammar-constrained live LLM-as-a-Judge documentation rubric (`>= 4/5`). Live latency and CEGIS convergence depend on host CPU/RAM. |
 
 ## Verification Loop Architecture
@@ -115,10 +156,10 @@ flowchart LR
 # Cross-repo FastMCP stdio Supervisor/Worker Z3 chain (CR-025)
 ./scripts/run_supervisor_chain.sh --scenario all --format summary
 
-# 25-case deterministic adversarial payload regression suite (CR-030)
+# 30-case deterministic adversarial payload regression suite (CR-030 / CR-035)
 ./scripts/run_redteam_gate.sh --format summary
 
-# End-to-End Business UAT suite (CR-031)
+# End-to-End Business UAT suite UAT-1..UAT-6 (CR-031 / CR-035)
 ./scripts/run_business_uat.sh --scenario all --format summary
 
 # Shared CycloneDX PEP 610 file:// SBOM sanitizer CLI (CR-026 / CAPA-007)
@@ -132,6 +173,7 @@ flowchart LR
 - **Reference Domain 1 — Policy & Compliance Auditor:** [`spanskikh/abstract-ops`](https://github.com/spanskikh/abstract-ops) — Formal Z3 verification of RBAC/underwriting rule-sets via CEGIS.
 - **Reference Domain 2 — Grounded Hybrid RAG & Fact-Checker:** [`spanskikh/interview-ops`](https://github.com/spanskikh/interview-ops) — `pgvector` + `tsvector` RRF search with Z3 SSOT anti-hallucination gate.
 - **Reference Domain 3 — Triple-Entry Transactional Ledger:** [`spanskikh/hostel-ops`](https://github.com/spanskikh/hostel-ops) — Triple-entry accounting, anti-overbooking, and housekeeping state machine.
+- **Reference Domain 4 — Cross-Border Logistics & Fulfillment Verifier:** [`spanskikh/logistics-ops`](https://github.com/spanskikh/logistics-ops) — Warehouse slotting, HS/TARIC customs compliance, 320-PUDO multi-carrier routing, and 14-state order FSM.
 
 Cluster-wide engineering standards, release roadmaps, and CAPA records are maintained centrally in [`spanskikh/spanskikh`](https://github.com/spanskikh/spanskikh) (`CAPA-004` / `CR-020`):
 - [Engineering & AI-Assisted Development Process (`DEVPROCESS.md`)](https://github.com/spanskikh/spanskikh/blob/main/DEVPROCESS.md)

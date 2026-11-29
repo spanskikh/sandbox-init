@@ -24,13 +24,20 @@ from sandbox_init.trace import (
     format_traceparent,
 )
 
-HopRepo = Literal["sandbox-init", "abstract-ops", "interview-ops", "hostel-ops"]
+HopRepo = Literal[
+    "sandbox-init",
+    "abstract-ops",
+    "interview-ops",
+    "hostel-ops",
+    "logistics-ops",
+]
 ScenarioName = Literal[
     "sat",
     "unsat-sandbox",
     "unsat-abstract",
     "unsat-interview",
     "unsat-hostel",
+    "unsat-logistics",
 ]
 ALL_SCENARIOS: tuple[ScenarioName, ...] = (
     "sat",
@@ -38,6 +45,7 @@ ALL_SCENARIOS: tuple[ScenarioName, ...] = (
     "unsat-abstract",
     "unsat-interview",
     "unsat-hostel",
+    "unsat-logistics",
 )
 
 DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -46,13 +54,14 @@ HOP_ORDER: tuple[tuple[HopRepo, str], ...] = (
     ("abstract-ops", "audit_policy_ruleset"),
     ("interview-ops", "audit_cv_proposal"),
     ("hostel-ops", "audit_hostel_checkin"),
+    ("logistics-ops", "verify_slotting"),
 )
 
 
 class WorkerHopResult(BaseModel):
     """Execution record and Z3 verdict for a single FastMCP stdio worker hop."""
 
-    hop_index: int = Field(ge=1, le=4)
+    hop_index: int = Field(ge=1, le=5)
     repo: HopRepo
     tool_name: str = Field(min_length=1)
     status: Literal["SAT", "UNSAT"]
@@ -73,7 +82,7 @@ class OrchestrationReport(BaseModel):
     root_span_id: str = Field(min_length=16, max_length=16)
     overall_status: Literal["SAT", "UNSAT"]
     short_circuited: bool
-    completed_hops: int = Field(ge=0, le=4)
+    completed_hops: int = Field(ge=0, le=5)
     total_tools_discovered: int = Field(ge=0)
     disjoint_tool_namespace: bool
     hops: list[WorkerHopResult] = Field(default_factory=list)
@@ -84,7 +93,7 @@ class GoldenHopExpectation(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    hop_index: int = Field(ge=1, le=4)
+    hop_index: int = Field(ge=1, le=5)
     repo: HopRepo
     tool_name: str
     status: Literal["SAT", "UNSAT"]
@@ -106,7 +115,7 @@ class GoldenScenarioFixture(BaseModel):
     root_span_id: str = Field(min_length=16, max_length=16)
     overall_status: Literal["SAT", "UNSAT"]
     short_circuited: bool
-    completed_hops: int = Field(ge=0, le=4)
+    completed_hops: int = Field(ge=0, le=5)
     total_tools_discovered: int = Field(ge=0)
     disjoint_tool_namespace: bool
     hops: list[GoldenHopExpectation] = Field(default_factory=list)
@@ -375,19 +384,149 @@ _FALLBACK_WORKER_SHIM = textwrap.dedent(
         def mark_bed_cleaned(bed_id: str) -> dict[str, str]:
             return {"bed_id": bed_id, "clean_state": "CLEAN"}
 
+    elif repo == "logistics-ops":
+        @mcp.tool()
+        def reconcile_inbound(
+            order_id: str,
+            asn_lines: list[dict[str, Any]],
+            receiving_lines: list[dict[str, Any]],
+            sku_catalog: list[dict[str, Any]],
+        ) -> dict[str, Any]:
+            return {"order_id": order_id, "verdict": "SAT", "unsat_core": []}
+
+        @mcp.tool()
+        def verify_slotting(
+            order_id: str,
+            skus: list[dict[str, Any]],
+            bins: list[dict[str, Any]],
+            proposal: dict[str, Any] | None = None,
+            quantities: dict[str, int] | None = None,
+        ) -> dict[str, Any]:
+            sku_map = {s["sku_id"]: s for s in skus}
+            bin_map = {b["bin_id"]: b for b in bins}
+            core: list[str] = []
+            by_bin: dict[str, list[tuple[dict[str, Any], int]]] = {}
+            assigns = (proposal or {}).get("assignments", [])
+            for a in assigns:
+                s = sku_map.get(a["sku_id"])
+                b = bin_map.get(a["bin_id"])
+                if not s or not b:
+                    core.append("UNKNOWN_ENTITY")
+                    continue
+                qty = int(a.get("quantity", 1))
+                by_bin.setdefault(b["bin_id"], []).append((s, qty))
+                if s.get("temp_zone", "dry") != b.get("temp_zone", "dry"):
+                    core.append(f"TEMP_ZONE_MISMATCH:{s['sku_id']}")
+                is_frag = bool(s.get("fragile")) or s.get("cargo_class") == "fragile"
+                if is_frag and not b.get("allow_fragile", True):
+                    core.append(f"FRAGILE_DISALLOWED:{s['sku_id']}")
+            for bid, items in by_bin.items():
+                b = bin_map[bid]
+                w = float(b.get("current_weight_kg", 0.0)) + sum(
+                    float(s["unit_weight_kg"]) * q for s, q in items
+                )
+                v = float(b.get("current_volume_cm3", 0.0)) + sum(
+                    float(s["unit_volume_cm3"]) * q for s, q in items
+                )
+                if w > float(b["max_weight_kg"]):
+                    core.append(f"WEIGHT_CAP_EXCEEDED:{bid}")
+                if v > float(b["max_volume_cm3"]):
+                    core.append(f"VOLUME_CAP_EXCEEDED:{bid}")
+                has_food = any(s.get("cargo_class") == "food" for s, _ in items)
+                has_chem = any(
+                    s.get("cargo_class") in {"chemical", "hazmat"} for s, _ in items
+                )
+                if has_food and has_chem:
+                    core.append(f"SEGREGATION_CHEM_FOOD:{bid}")
+                has_heavy = any(
+                    float(s["unit_weight_kg"]) > 10.0
+                    or s.get("cargo_class") == "heavy"
+                    for s, _ in items
+                )
+                has_frag = any(
+                    bool(s.get("fragile")) or s.get("cargo_class") == "fragile"
+                    for s, _ in items
+                )
+                if has_heavy and has_frag:
+                    core.append(f"SEGREGATION_HEAVY_FRAGILE:{bid}")
+            return {
+                "order_id": order_id,
+                "verdict": "UNSAT" if core else "SAT",
+                "unsat_core": sorted(set(core)),
+            }
+
+        @mcp.tool()
+        def classify_customs(
+            order_id: str,
+            products: list[dict[str, Any]],
+        ) -> dict[str, Any]:
+            core: list[str] = []
+            for prod in products:
+                attrs = prod.get("attributes") or {}
+                comp = str(attrs.get("fiber_composition", ""))
+                if comp:
+                    total = sum(
+                        int(part.split(":")[1])
+                        for part in comp.split(",")
+                        if ":" in part
+                    )
+                    if total != 100:
+                        core.append(
+                            f"TEXTILE_COMPOSITION_NOT_100:{prod['line_id']}"
+                        )
+            return {
+                "order_id": order_id,
+                "verdict": "UNSAT" if core else "SAT",
+                "unsat_core": core,
+                "violations": core,
+            }
+
+        @mcp.tool()
+        def plan_delivery_route(request: dict[str, Any]) -> dict[str, Any]:
+            budget = float(request.get("max_budget_eur", 0))
+            sla = int(request.get("max_sla_hours", 0))
+            ok = budget >= 7.60 and sla >= 12
+            return {
+                "order_id": request.get("order_id", "ORD"),
+                "verdict": "SAT" if ok else "UNSAT",
+                "unsat_core": [] if ok else ["ROUTE_INFEASIBLE"],
+                "selected_pudo_id": "PUDO-BER-001" if ok else None,
+                "total_cost_eur": "7.60" if ok else "0.00",
+            }
+
+        @mcp.tool()
+        def apply_order_webhook(
+            order_id: str, events: list[dict[str, Any]]
+        ) -> dict[str, Any]:
+            return {"order_id": order_id, "applied_count": len(events)}
+
+        @mcp.tool()
+        def query_audit_trail(
+            order_id: str | None = None, trace_id: str | None = None
+        ) -> dict[str, Any]:
+            return {"count": 0, "records": []}
+
+        @mcp.tool()
+        def run_order_pipeline(pipeline_input: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "order_id": pipeline_input.get("order_id", "ORD"),
+                "completed": True,
+                "final_state": "LINEHAUL_IN_TRANSIT",
+            }
+
     mcp.run(transport="stdio", show_banner=False)
     """
 ).strip()
 
 
 def build_default_sat_payloads() -> dict[HopRepo, dict[str, Any]]:
-    """Construct verified SAT inputs for all 4 neuro-symbolic FastMCP worker hops."""
+    """Construct verified SAT inputs for all 5 neuro-symbolic FastMCP worker hops."""
     return {
         "sandbox-init": {
             "hippo_llm_gb": 15,
             "hippo_db_gb": 4,
             "rhino_llm_gb": 0,
-            "rhino_db_gb": 4,
+            "rhino_db_gb": 5,
             "hippo_reserve_gb": 4,
             "rhino_reserve_gb": 3,
         },
@@ -462,6 +601,42 @@ def build_default_sat_payloads() -> dict[HopRepo, dict[str, Any]]:
                 ],
             }
         },
+        "logistics-ops": {
+            "order_id": "ORD-CHAIN-SAT-01",
+            "skus": [
+                {
+                    "sku_id": "SKU-TSHIRT-01",
+                    "name": "Knitted Cotton T-Shirt",
+                    "temp_zone": "dry",
+                    "cargo_class": "general",
+                    "unit_weight_kg": 0.4,
+                    "unit_volume_cm3": 1200.0,
+                    "fragile": False,
+                }
+            ],
+            "bins": [
+                {
+                    "bin_id": "BIN-DRY-A1",
+                    "aisle": 1,
+                    "bay": 1,
+                    "temp_zone": "dry",
+                    "max_weight_kg": 100.0,
+                    "max_volume_cm3": 500000.0,
+                    "allow_fragile": True,
+                }
+            ],
+            "proposal": {
+                "assignments": [
+                    {
+                        "sku_id": "SKU-TSHIRT-01",
+                        "bin_id": "BIN-DRY-A1",
+                        "quantity": 2,
+                    }
+                ],
+                "rationale": "Standard dry apparel slotting",
+            },
+            "quantities": {"SKU-TSHIRT-01": 2},
+        },
     }
 
 
@@ -535,6 +710,43 @@ def build_unsat_payloads(failing_hop: HopRepo) -> dict[HopRepo, dict[str, Any]]:
                 ],
             }
         }
+    elif failing_hop == "logistics-ops":
+        payloads["logistics-ops"] = {
+            "order_id": "ORD-CHAIN-UNSAT-05",
+            "skus": [
+                {
+                    "sku_id": "SKU-DAIRY-01",
+                    "name": "Fresh Chilled Yogurt",
+                    "temp_zone": "chilled",
+                    "cargo_class": "food",
+                    "unit_weight_kg": 1.0,
+                    "unit_volume_cm3": 1500.0,
+                    "fragile": False,
+                }
+            ],
+            "bins": [
+                {
+                    "bin_id": "BIN-DRY-A1",
+                    "aisle": 1,
+                    "bay": 1,
+                    "temp_zone": "dry",
+                    "max_weight_kg": 100.0,
+                    "max_volume_cm3": 500000.0,
+                    "allow_fragile": True,
+                }
+            ],
+            "proposal": {
+                "assignments": [
+                    {
+                        "sku_id": "SKU-DAIRY-01",
+                        "bin_id": "BIN-DRY-A1",
+                        "quantity": 4,
+                    }
+                ],
+                "rationale": "Unsafe cold-chain placement in dry bin",
+            },
+            "quantities": {"SKU-DAIRY-01": 4},
+        }
     return payloads
 
 
@@ -555,10 +767,20 @@ def _extract_payload(result: CallToolResult) -> dict[str, Any]:
     return parsed
 
 
+def _extract_status(payload: dict[str, Any]) -> str:
+    raw = payload.get("status")
+    if raw is None:
+        raw = payload.get("verdict")
+    return str(raw or "")
+
+
 def _extract_violations(repo: HopRepo, payload: dict[str, Any]) -> list[str]:
     raw = payload.get("violations")
     if isinstance(raw, list) and raw:
         return [str(item) for item in raw]
+    core = payload.get("unsat_core")
+    if isinstance(core, list) and core:
+        return [str(item) for item in core]
     ce = payload.get("counterexample")
     if ce is not None:
         return [f"{repo} counterexample: {ce}"]
@@ -581,6 +803,7 @@ def _build_worker_params(
         repo_dir = DEFAULT_REPO_ROOT
     pkg_name = repo.replace("-", "_")
     server_file = repo_dir / "src" / pkg_name / "server.py"
+    mcp_server_file = repo_dir / "src" / pkg_name / "mcp_server.py"
     venv_py = repo_dir / ".venv" / "bin" / "python"
     python_cmd = str(venv_py) if venv_py.is_file() else sys.executable
 
@@ -614,6 +837,19 @@ def _build_worker_params(
             env=env,
         )
 
+    if repo == "logistics-ops" and mcp_server_file.is_file():
+        env["PYTHONPATH"] = str(repo_dir / "src")
+        env["LOGISTICS_OPS_AUDIT_DB"] = ":memory:"
+        run_cmd = (
+            "from logistics_ops.mcp_server import main; "
+            "main(['--db-path', ':memory:'])"
+        )
+        return StdioServerParameters(
+            command=python_cmd,
+            args=["-c", run_cmd],
+            env=env,
+        )
+
     env["PYTHONPATH"] = str(DEFAULT_REPO_ROOT / "src")
     return StdioServerParameters(
         command=sys.executable,
@@ -635,7 +871,7 @@ async def run_supervisor_chain(
     deterministic_trace: bool = False,
     audit_db_path: Path | str | None = None,
 ) -> OrchestrationReport:
-    """Execute the 4-repo FastMCP stdio Supervisor/Worker chain with Z3 gating."""
+    """Execute the 5-repo FastMCP stdio Supervisor/Worker chain with Z3 gating."""
     resolved_projects = (
         DEFAULT_REPO_ROOT.parent if projects_root is None else projects_root
     ).resolve()
@@ -689,7 +925,7 @@ async def run_supervisor_chain(
                         call_res = await session.call_tool(tool_name, hop_payloads[repo])
                         data = _extract_payload(call_res)
 
-                raw_status = str(data.get("status", ""))
+                raw_status = _extract_status(data)
                 if raw_status not in {"SAT", "UNSAT"}:
                     msg = f"Invalid Z3 status from {repo}.{tool_name}: {raw_status!r}"
                     raise RuntimeError(msg)
@@ -873,13 +1109,16 @@ def _compare_golden_fixture(
 
 
 def _build_canonical_expected_bundle() -> GoldenTraceBundle:
-    """Build deterministic expected Golden Trace invariant baselines for all 5 scenarios."""
-    expected_specs: tuple[tuple[ScenarioName, Literal["SAT", "UNSAT"], bool, int, int], ...] = (
-        ("sat", "SAT", False, 4, 12),
+    """Build deterministic expected Golden Trace invariant baselines for 6 scenarios."""
+    expected_specs: tuple[
+        tuple[ScenarioName, Literal["SAT", "UNSAT"], bool, int, int], ...
+    ] = (
+        ("sat", "SAT", False, 5, 19),
         ("unsat-sandbox", "UNSAT", True, 1, 4),
         ("unsat-abstract", "UNSAT", True, 2, 6),
         ("unsat-interview", "UNSAT", True, 3, 9),
         ("unsat-hostel", "UNSAT", True, 4, 12),
+        ("unsat-logistics", "UNSAT", True, 5, 19),
     )
     repo_tools: dict[HopRepo, list[str]] = {
         "sandbox-init": [
@@ -901,6 +1140,15 @@ def _build_canonical_expected_bundle() -> GoldenTraceBundle:
             "audit_hostel_checkin",
             "ingest_operator_checkin_note",
             "mark_bed_cleaned",
+        ],
+        "logistics-ops": [
+            "apply_order_webhook",
+            "classify_customs",
+            "plan_delivery_route",
+            "query_audit_trail",
+            "reconcile_inbound",
+            "run_order_pipeline",
+            "verify_slotting",
         ],
     }
     fixtures: list[GoldenScenarioFixture] = []
@@ -1035,6 +1283,7 @@ def _payloads_for_scenario(name: ScenarioName) -> dict[HopRepo, dict[str, Any]]:
         "unsat-abstract": "abstract-ops",
         "unsat-interview": "interview-ops",
         "unsat-hostel": "hostel-ops",
+        "unsat-logistics": "logistics-ops",
     }
     return build_unsat_payloads(mapping[name])
 
@@ -1042,9 +1291,11 @@ def _payloads_for_scenario(name: ScenarioName) -> dict[HopRepo, dict[str, Any]]:
 def _format_summary_line(report: OrchestrationReport) -> str:
     hop_tokens = [f"{h.repo}:{h.tool_name}={h.status}" for h in report.hops]
     chain_str = " -> ".join(hop_tokens)
+    total_hops = len(HOP_ORDER)
     return (
         f"[{report.scenario}] overall={report.overall_status} "
-        f"hops={report.completed_hops}/4 tools={report.total_tools_discovered} "
+        f"hops={report.completed_hops}/{total_hops} "
+        f"tools={report.total_tools_discovered} "
         f"disjoint={report.disjoint_tool_namespace} "
         f"trace_id={report.trace_id} | {chain_str}"
     )
@@ -1063,10 +1314,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             "unsat-abstract",
             "unsat-interview",
             "unsat-hostel",
+            "unsat-logistics",
             "all",
         ),
         default="sat",
-        help="Verification scenario to execute across the 4-repo stdio chain.",
+        help="Verification scenario to execute across the 5-repo stdio chain.",
     )
     parser.add_argument(
         "--format",
@@ -1088,7 +1340,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--projects-root",
         type=Path,
         default=None,
-        help="Optional workspace parent directory containing the 4 repositories.",
+        help="Optional workspace parent directory containing the 5 repositories.",
     )
     parser.add_argument(
         "--record-golden",
@@ -1103,6 +1355,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         const="",
         default=None,
         help="Replay and verify Golden Trace bundle (optional fixture path).",
+    )
+    parser.add_argument(
+        "--strict-exit",
+        action="store_true",
+        help="Return exit code 1 whenever any executed scenario is UNSAT.",
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
     short_circuit = not bool(args.no_short_circuit)
@@ -1169,6 +1426,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         bundle = [r.model_dump() for r in reports]
         print(json.dumps(bundle, indent=2))
+
+    if args.strict_exit:
+        return 0 if all(r.overall_status == "SAT" for r in reports) else 1
+
+    for rep in reports:
+        expected_status = "SAT" if rep.scenario == "sat" else "UNSAT"
+        if rep.overall_status != expected_status:
+            return 1
     return 0
 
 

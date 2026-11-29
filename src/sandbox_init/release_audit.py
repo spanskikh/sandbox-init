@@ -21,6 +21,7 @@ ALL_CLUSTER_REPOS: tuple[str, ...] = (
     "abstract-ops",
     "interview-ops",
     "hostel-ops",
+    "logistics-ops",
 )
 SKIP_DIRS: frozenset[str] = frozenset(
     {
@@ -34,6 +35,8 @@ SKIP_DIRS: frozenset[str] = frozenset(
         "audits",
         "logs",
         "data",
+        "build",
+        "dist",
     }
 )
 FORBIDDEN_TRACKED_SUFFIXES: tuple[str, ...] = (
@@ -68,6 +71,94 @@ BUG_ID_RE = re.compile(r"\bBUG-\d{3}\b")
 CAPA_ID_RE = re.compile(r"\bCAPA-\d{3}\b")
 FEAT_ID_RE = re.compile(r"\bFEAT-\d{3}\b")
 CR_ID_RE = re.compile(r"\bCR-\d{3}\b")
+CAPA_H3_RE = re.compile(r"^### (CAPA-\d{3}):", re.MULTILINE)
+BUG_H3_RE = re.compile(r"^### (BUG-\d{3}):", re.MULTILINE)
+BUG_MATRIX_ROW_RE = re.compile(r"^\|\s*\*\*(BUG-\d{3})\*\*\s*\|", re.MULTILINE)
+FEAT_ROW_RE = re.compile(r"^\|\s*\*\*(FEAT-\d{3})\*\*\s*\|", re.MULTILINE)
+DETAIL_STATUS_LINE_RE = re.compile(
+    r"^\s*-\s*(?:\*\*)?Status:(?:\*\*)?\s*(.+)$", re.MULTILINE
+)
+FORBIDDEN_OPEN_STATUS_RE = re.compile(
+    r"\b(?:OPEN|IN\s+PROGRESS|PENDING)\b", re.IGNORECASE
+)
+COMPLIANCE_CLAUSES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("EU_AI_ACT_ART_9", re.compile(r"\b(?:Article|Art\.)\s*9\b", re.IGNORECASE)),
+    ("EU_AI_ACT_ART_12", re.compile(r"\b(?:Article|Art\.)\s*12\b", re.IGNORECASE)),
+    ("EU_AI_ACT_ART_14", re.compile(r"\b(?:Article|Art\.)\s*14\b", re.IGNORECASE)),
+    ("EU_AI_ACT_ART_15", re.compile(r"\b(?:Article|Art\.)\s*15\b", re.IGNORECASE)),
+    ("ISO_IEC_42001", re.compile(r"\bISO/IEC\s*42001\b", re.IGNORECASE)),
+)
+COMPLIANCE_DISCLAIMER_RE = re.compile(
+    r"\b(?:not\s+(?:a\s+)?legal\s+(?:advice|certification)"
+    r"|non-certification|engineering\s+readiness)\b",
+    re.IGNORECASE,
+)
+COMPLIANCE_OVERCLAIM_RE = re.compile(
+    r"\b(?:legally\s+certified|officially\s+certified"
+    r"|certified\s+eu\s+ai\s+act\s+compliant"
+    r"|guarantees?\s+legal\s+compliance)\b",
+    re.IGNORECASE,
+)
+GOAL_MATRIX_HEADING_RE = re.compile(
+    r"^#{2,3}\s+.*goal[- ]traceability",
+    re.IGNORECASE | re.MULTILINE,
+)
+GOAL_PILLAR_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "EXPLICIT_GOALS",
+        re.compile(
+            r"\b(?:business\s+&\s+technical\s+goals?|explicit\s+goals?"
+            r"|goal[- ]traceability)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "CONSTRAINTS_NON_CLAIMS",
+        re.compile(
+            r"\b(?:implicit\s+constraints?|non-claims?"
+            r"|constraints?\s*(?:&|and)\s*non-claims?)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "SUCCESS_CRITERIA",
+        re.compile(
+            r"\b(?:success\s+criteria|exit\s+gates?|acceptance\s+criteria)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "RISKS_MITIGATIONS",
+        re.compile(
+            r"\b(?:risks?\s*(?:&|and)\s*mitigations?"
+            r"|risk\s*&\s*control|mitigations?)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "TESTS_METRICS",
+        re.compile(
+            r"\b(?:tests?\s*(?:&|and)\s*metrics?"
+            r"|verification\s+pyramid|empirical\s+.*?metrics)\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+DEMO_BUSINESS_HEADING_RE = re.compile(
+    r"^(#{2,4})\s+.*(?:business\s*/\s*hiring\s+manager"
+    r"|hiring\s+manager\s*/\s*business|demo\s+track\s+a\b).*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+DEMO_ARCHITECT_HEADING_RE = re.compile(
+    r"^(#{2,4})\s+.*(?:technical\s*/\s*systems\s+architect"
+    r"|systems\s+architect|technical\s+architect|demo\s+track\s+b\b).*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+INTERNAL_JARGON_ID_RE = re.compile(r"\b(?:CR|BUG|CAPA|FEAT)-\d{3}\b")
+TEMPLATE_STUB_RE = re.compile(
+    r"`project-name`|Initial\s+baseline\s+pending",
+    re.IGNORECASE,
+)
 
 
 class AuditViolationCode(StrEnum):
@@ -81,6 +172,9 @@ class AuditViolationCode(StrEnum):
     CHANGELOG_RELEASES_DRIFT = "CHANGELOG_RELEASES_DRIFT"
     MISSING_PHASE_LOG = "MISSING_PHASE_LOG"
     SBOM_HYGIENE_FAILURE = "SBOM_HYGIENE_FAILURE"
+    SDLC_CONFORMANCE_FAILURE = "SDLC_CONFORMANCE_FAILURE"
+    COMPLIANCE_MATRIX_GAP = "COMPLIANCE_MATRIX_GAP"
+    GOAL_TRACEABILITY_GAP = "GOAL_TRACEABILITY_GAP"
 
 
 class AuditViolation(BaseModel):
@@ -105,6 +199,21 @@ class ReleaseAuditReport(BaseModel):
     target_version: str | None = None
     checked_phase_logs: list[str] = Field(default_factory=list)
     violations: list[AuditViolation] = Field(default_factory=list)
+
+
+def _resolve_repo_name(repo_dir: Path) -> str:
+    if repo_dir.name in ALL_CLUSTER_REPOS:
+        return repo_dir.name
+    pyproject = repo_dir / "pyproject.toml"
+    if pyproject.is_file():
+        try:
+            data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+            pkg_name = data.get("project", {}).get("name")
+            if isinstance(pkg_name, str) and pkg_name.strip():
+                return pkg_name.strip()
+        except (OSError, tomllib.TOMLDecodeError):
+            pass
+    return repo_dir.name
 
 
 def _list_repo_files(repo_dir: Path) -> list[Path]:
@@ -324,7 +433,9 @@ def check_governance_sync(
     for rdir in repo_dirs:
         clog = rdir / "CHANGELOG.md"
         if clog.is_file():
-            sources.append((rdir.name, "CHANGELOG.md", clog.read_text(encoding="utf-8")))
+            sources.append(
+                (_resolve_repo_name(rdir), "CHANGELOG.md", clog.read_text(encoding="utf-8"))
+            )
 
     for repo_name, rel_file, content in sources:
         for bug_id in sorted(set(BUG_ID_RE.findall(content))):
@@ -432,6 +543,450 @@ def check_phase_logs(
     return checked, violations
 
 
+def _check_contiguous_ids(
+    prefix: str,
+    raw_ids: list[str],
+) -> list[AuditViolation]:
+    violations: list[AuditViolation] = []
+    if len(raw_ids) != len(set(raw_ids)):
+        violations.append(
+            AuditViolation(
+                code=AuditViolationCode.SDLC_CONFORMANCE_FAILURE,
+                repo="spanskikh",
+                file="docs/DEFECTS_AND_CAPA.md",
+                detail=f"Duplicate {prefix}-NNN entries detected",
+            )
+        )
+    found = set(raw_ids)
+    if not found:
+        violations.append(
+            AuditViolation(
+                code=AuditViolationCode.SDLC_CONFORMANCE_FAILURE,
+                repo="spanskikh",
+                file="docs/DEFECTS_AND_CAPA.md",
+                detail=f"No {prefix}-NNN entries found in registry",
+            )
+        )
+        return violations
+    nums = sorted(int(item.split("-")[1]) for item in found)
+    expected = {f"{prefix}-{idx:03d}" for idx in range(1, nums[-1] + 1)}
+    missing = sorted(expected - found)
+    if missing:
+        violations.append(
+            AuditViolation(
+                code=AuditViolationCode.SDLC_CONFORMANCE_FAILURE,
+                repo="spanskikh",
+                file="docs/DEFECTS_AND_CAPA.md",
+                detail=f"Non-contiguous {prefix} IDs; missing {missing}",
+            )
+        )
+    return violations
+
+
+def _extract_md_section(md_text: str, heading: str) -> str:
+    pattern = re.compile(
+        rf"^## {re.escape(heading)}\s*$(.*?)(?=^## |\Z)",
+        re.MULTILINE | re.DOTALL,
+    )
+    match = pattern.search(md_text)
+    return match.group(1) if match else ""
+
+
+def check_sdlc_conformance(
+    projects_root: Path,
+    repo_dirs: Sequence[Path],
+    *,
+    require_symlinks: bool = False,
+) -> list[AuditViolation]:
+    """Verify frozen v1.0.0 SDLC invariants (CR-032 / CAPA-008..016)."""
+    violations: list[AuditViolation] = []
+    spanskikh_dir = projects_root / "spanskikh"
+
+    if require_symlinks:
+        expected_target = (spanskikh_dir / "GEMINI.md").resolve()
+        for link_name in ("GEMINI.md", "AGENTS.md"):
+            link_path = projects_root / link_name
+            if not link_path.is_symlink():
+                violations.append(
+                    AuditViolation(
+                        code=AuditViolationCode.SDLC_CONFORMANCE_FAILURE,
+                        repo="cluster",
+                        file=link_name,
+                        detail=f"Missing required workspace symlink: {link_name}",
+                    )
+                )
+                continue
+            try:
+                resolved = link_path.resolve(strict=True)
+            except OSError:
+                violations.append(
+                    AuditViolation(
+                        code=AuditViolationCode.SDLC_CONFORMANCE_FAILURE,
+                        repo="cluster",
+                        file=link_name,
+                        detail=f"Broken workspace symlink target: {link_name}",
+                    )
+                )
+                continue
+            if resolved != expected_target:
+                violations.append(
+                    AuditViolation(
+                        code=AuditViolationCode.SDLC_CONFORMANCE_FAILURE,
+                        repo="cluster",
+                        file=link_name,
+                        detail=f"Symlink {link_name} does not target spanskikh/GEMINI.md",
+                    )
+                )
+
+    for rdir in repo_dirs:
+        rname = _resolve_repo_name(rdir)
+        pyproject_path = rdir / "pyproject.toml"
+        if not pyproject_path.is_file():
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.SDLC_CONFORMANCE_FAILURE,
+                    repo=rname,
+                    file="pyproject.toml",
+                    detail="Missing PEP 517 pyproject.toml",
+                )
+            )
+        else:
+            parsed = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+            bs = parsed.get("build-system")
+            if not isinstance(bs, dict) or not bs.get("build-backend"):
+                violations.append(
+                    AuditViolation(
+                        code=AuditViolationCode.SDLC_CONFORMANCE_FAILURE,
+                        repo=rname,
+                        file="pyproject.toml",
+                        detail="Missing PEP 517 [build-system] build-backend",
+                    )
+                )
+
+        ci_workflow = rdir / ".github" / "workflows" / "ci.yml"
+        if not ci_workflow.is_file():
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.SDLC_CONFORMANCE_FAILURE,
+                    repo=rname,
+                    file=".github/workflows/ci.yml",
+                    detail="Missing active GitHub Actions workflow ci.yml",
+                )
+            )
+
+    if not spanskikh_dir.is_dir():
+        return violations
+
+    for req_rel in (
+        "DEVPROCESS.md",
+        "GEMINI.md",
+        "docs/PRODUCT_GUIDE.md",
+        "docs/DEFECTS_AND_CAPA.md",
+        "docs/releases/v0.10.2-retrospective.md",
+        "docs/releases/v1.0.0-refine.md",
+        "scripts/create-audit-bundle.sh",
+        "scripts/run_isolated_audit.sh",
+        "scripts/run_logged.sh",
+    ):
+        if not (spanskikh_dir / req_rel).is_file():
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.SDLC_CONFORMANCE_FAILURE,
+                    repo="spanskikh",
+                    file=req_rel,
+                    detail=f"Missing required SDLC governance file: {req_rel}",
+                )
+            )
+
+    devp_path = spanskikh_dir / "DEVPROCESS.md"
+    if devp_path.is_file():
+        devp_text = devp_path.read_text(encoding="utf-8")
+        for tok in ("v1.0.0", "CAPA-014", "CAPA-015", "CAPA-016", "COMPLIANCE_PACK.md"):
+            if tok not in devp_text:
+                violations.append(
+                    AuditViolation(
+                        code=AuditViolationCode.SDLC_CONFORMANCE_FAILURE,
+                        repo="spanskikh",
+                        file="DEVPROCESS.md",
+                        detail=f"DEVPROCESS.md missing frozen SDLC token: {tok}",
+                    )
+                )
+        if not re.search(r"\bfrozen\b", devp_text, re.IGNORECASE):
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.SDLC_CONFORMANCE_FAILURE,
+                    repo="spanskikh",
+                    file="DEVPROCESS.md",
+                    detail="DEVPROCESS.md missing frozen baseline marker",
+                )
+            )
+
+    capa_path = spanskikh_dir / "docs" / "DEFECTS_AND_CAPA.md"
+    if capa_path.is_file():
+        capa_text = capa_path.read_text(encoding="utf-8")
+        violations.extend(_check_contiguous_ids("CAPA", CAPA_H3_RE.findall(capa_text)))
+        violations.extend(_check_contiguous_ids("BUG", BUG_H3_RE.findall(capa_text)))
+        violations.extend(_check_contiguous_ids("FEAT", FEAT_ROW_RE.findall(capa_text)))
+
+        matrix_sec = _extract_md_section(capa_text, "Summary Matrix")
+        for line in matrix_sec.splitlines():
+            if not BUG_MATRIX_ROW_RE.match(line):
+                continue
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if len(cells) >= 4:
+                status_clean = re.sub(r"[*`]", "", cells[3]).strip()
+                if FORBIDDEN_OPEN_STATUS_RE.search(status_clean):
+                    violations.append(
+                        AuditViolation(
+                            code=AuditViolationCode.SDLC_CONFORMANCE_FAILURE,
+                            repo="spanskikh",
+                            file="docs/DEFECTS_AND_CAPA.md",
+                            detail=f"Open bug status in matrix: {status_clean}",
+                        )
+                    )
+
+        details_sec = _extract_md_section(capa_text, "Detailed Records")
+        for raw_status in DETAIL_STATUS_LINE_RE.findall(details_sec):
+            clean = re.sub(r"[*`]", "", raw_status).strip()
+            if FORBIDDEN_OPEN_STATUS_RE.search(clean):
+                violations.append(
+                    AuditViolation(
+                        code=AuditViolationCode.SDLC_CONFORMANCE_FAILURE,
+                        repo="spanskikh",
+                        file="docs/DEFECTS_AND_CAPA.md",
+                        detail=f"Open defect status in records: {clean}",
+                    )
+                )
+
+    return violations
+
+
+def check_compliance_pack_doc(projects_root: Path) -> list[AuditViolation]:
+    """Verify spanskikh/docs/COMPLIANCE_PACK.md covers required clauses (CR-033)."""
+    spanskikh_dir = projects_root / "spanskikh"
+    if not spanskikh_dir.is_dir():
+        return []
+    comp_path = spanskikh_dir / "docs" / "COMPLIANCE_PACK.md"
+    if not comp_path.is_file():
+        return [
+            AuditViolation(
+                code=AuditViolationCode.COMPLIANCE_MATRIX_GAP,
+                repo="spanskikh",
+                file="docs/COMPLIANCE_PACK.md",
+                detail="Missing regulatory dossier docs/COMPLIANCE_PACK.md",
+            )
+        ]
+
+    text = comp_path.read_text(encoding="utf-8")
+    violations: list[AuditViolation] = []
+    for clause_id, pat in COMPLIANCE_CLAUSES:
+        if not pat.search(text):
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.COMPLIANCE_MATRIX_GAP,
+                    repo="spanskikh",
+                    file="docs/COMPLIANCE_PACK.md",
+                    detail=f"Missing required regulatory clause: {clause_id}",
+                )
+            )
+    if not COMPLIANCE_DISCLAIMER_RE.search(text):
+        violations.append(
+            AuditViolation(
+                code=AuditViolationCode.COMPLIANCE_MATRIX_GAP,
+                repo="spanskikh",
+                file="docs/COMPLIANCE_PACK.md",
+                detail="Missing non-certification engineering readiness disclaimer",
+            )
+        )
+    if COMPLIANCE_OVERCLAIM_RE.search(text):
+        violations.append(
+            AuditViolation(
+                code=AuditViolationCode.COMPLIANCE_MATRIX_GAP,
+                repo="spanskikh",
+                file="docs/COMPLIANCE_PACK.md",
+                detail="Legal certification overclaim detected in COMPLIANCE_PACK.md",
+            )
+        )
+    if not re.search(r"\bSDLC\b", text) or not re.search(
+        r"\boperator\b", text, re.IGNORECASE
+    ):
+        violations.append(
+            AuditViolation(
+                code=AuditViolationCode.COMPLIANCE_MATRIX_GAP,
+                repo="spanskikh",
+                file="docs/COMPLIANCE_PACK.md",
+                detail="Missing explicit SDLC vs runtime operator boundary",
+            )
+        )
+    return violations
+
+
+def _extract_heading_subsection(
+    md_text: str, heading_re: re.Pattern[str]
+) -> str | None:
+    match = heading_re.search(md_text)
+    if match is None:
+        return None
+    level = len(match.group(1))
+    rest = md_text[match.end() :]
+    next_hdr = re.search(rf"^#{{1,{level}}}\s+", rest, re.MULTILINE)
+    return rest[: next_hdr.start()] if next_hdr else rest
+
+
+def check_goal_traceability(repo_dirs: Sequence[Path]) -> list[AuditViolation]:
+    """Verify CAPA-018 7-pillar goal traceability and dual-audience demos."""
+    violations: list[AuditViolation] = []
+    for rdir in repo_dirs:
+        rname = _resolve_repo_name(rdir)
+        is_hub = rname == "spanskikh" or (rdir / "DEVPROCESS.md").is_file()
+        readme_path = rdir / "README.md"
+        if not readme_path.is_file():
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.GOAL_TRACEABILITY_GAP,
+                    repo=rname,
+                    file="README.md",
+                    detail="Missing README.md for CAPA-018 goal traceability",
+                )
+            )
+            continue
+
+        readme_text = readme_path.read_text(encoding="utf-8")
+        if TEMPLATE_STUB_RE.search(readme_text):
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.GOAL_TRACEABILITY_GAP,
+                    repo=rname,
+                    file="README.md",
+                    detail="Stale template placeholder detected in README.md",
+                )
+            )
+        if not GOAL_MATRIX_HEADING_RE.search(readme_text):
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.GOAL_TRACEABILITY_GAP,
+                    repo=rname,
+                    file="README.md",
+                    detail="README.md missing Goal-Traceability section",
+                )
+            )
+        for pillar_id, pat in GOAL_PILLAR_PATTERNS:
+            if not pat.search(readme_text):
+                violations.append(
+                    AuditViolation(
+                        code=AuditViolationCode.GOAL_TRACEABILITY_GAP,
+                        repo=rname,
+                        file="README.md",
+                        detail=f"README.md missing pillar: {pillar_id}",
+                    )
+                )
+
+        biz_body = _extract_heading_subsection(
+            readme_text, DEMO_BUSINESS_HEADING_RE
+        )
+        if biz_body is None:
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.GOAL_TRACEABILITY_GAP,
+                    repo=rname,
+                    file="README.md",
+                    detail="Missing Business / Hiring Manager demo track",
+                )
+            )
+        else:
+            if len(biz_body.strip()) < 80:
+                violations.append(
+                    AuditViolation(
+                        code=AuditViolationCode.GOAL_TRACEABILITY_GAP,
+                        repo=rname,
+                        file="README.md",
+                        detail="Business / Hiring Manager demo track too brief",
+                    )
+                )
+            jargon = sorted(set(INTERNAL_JARGON_ID_RE.findall(biz_body)))
+            if jargon:
+                violations.append(
+                    AuditViolation(
+                        code=AuditViolationCode.GOAL_TRACEABILITY_GAP,
+                        repo=rname,
+                        file="README.md",
+                        detail=f"Internal jargon {jargon} in Business demo",
+                    )
+                )
+
+        arch_body = _extract_heading_subsection(
+            readme_text, DEMO_ARCHITECT_HEADING_RE
+        )
+        if arch_body is None:
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.GOAL_TRACEABILITY_GAP,
+                    repo=rname,
+                    file="README.md",
+                    detail="Missing Technical / Systems Architect demo track",
+                )
+            )
+        elif "```" not in arch_body:
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.GOAL_TRACEABILITY_GAP,
+                    repo=rname,
+                    file="README.md",
+                    detail="Technical Architect demo missing command block",
+                )
+            )
+
+        if is_hub:
+            devp = rdir / "DEVPROCESS.md"
+            if devp.is_file():
+                devp_text = devp.read_text(encoding="utf-8")
+                for tok in ("CAPA-018", "FEAT-012"):
+                    if tok not in devp_text:
+                        violations.append(
+                            AuditViolation(
+                                code=AuditViolationCode.GOAL_TRACEABILITY_GAP,
+                                repo=rname,
+                                file="DEVPROCESS.md",
+                                detail=f"DEVPROCESS.md missing token: {tok}",
+                            )
+                        )
+            continue
+
+        profile_path = rdir / "docs" / "ENGINEERING_PROFILE.md"
+        if not profile_path.is_file():
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.GOAL_TRACEABILITY_GAP,
+                    repo=rname,
+                    file="docs/ENGINEERING_PROFILE.md",
+                    detail="Missing docs/ENGINEERING_PROFILE.md",
+                )
+            )
+            continue
+
+        profile_text = profile_path.read_text(encoding="utf-8")
+        if TEMPLATE_STUB_RE.search(profile_text):
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.GOAL_TRACEABILITY_GAP,
+                    repo=rname,
+                    file="docs/ENGINEERING_PROFILE.md",
+                    detail="Stale template placeholder in ENGINEERING_PROFILE",
+                )
+            )
+        for pillar_id, pat in GOAL_PILLAR_PATTERNS:
+            if not pat.search(profile_text):
+                violations.append(
+                    AuditViolation(
+                        code=AuditViolationCode.GOAL_TRACEABILITY_GAP,
+                        repo=rname,
+                        file="docs/ENGINEERING_PROFILE.md",
+                        detail=f"ENGINEERING_PROFILE missing: {pillar_id}",
+                    )
+                )
+    return violations
+
+
 def run_release_audit(
     *,
     projects_root: Path | None = None,
@@ -441,8 +996,12 @@ def run_release_audit(
     check_phase_log_specs: Sequence[str] = (),
     sbom_paths: Sequence[Path] = (),
     max_string_len: int = 85,
+    check_sdlc: bool = False,
+    require_symlinks: bool = False,
+    check_compliance_doc: bool = False,
+    check_goals: bool = False,
 ) -> ReleaseAuditReport:
-    """Execute pre-release hygiene, CAPA-007..012, and phase-log audits."""
+    """Execute pre-release hygiene, CAPA-007..018, SDLC, and goal audits."""
     base_repo = (DEFAULT_REPO_ROOT if repo_root is None else repo_root).resolve()
     resolved_projects = (base_repo.parent if projects_root is None else projects_root).resolve()
 
@@ -462,7 +1021,7 @@ def run_release_audit(
     audited_names: list[str] = []
 
     for rdir in repo_dirs:
-        rname = rdir.name
+        rname = _resolve_repo_name(rdir)
         audited_names.append(rname)
         count, repo_v = scan_repo_hygiene(
             rdir,
@@ -475,6 +1034,19 @@ def run_release_audit(
             violations.extend(check_version_parity(rdir, rname, target_version))
 
     violations.extend(check_governance_sync(resolved_projects, repo_dirs))
+
+    if check_sdlc:
+        violations.extend(
+            check_sdlc_conformance(
+                resolved_projects,
+                repo_dirs,
+                require_symlinks=require_symlinks,
+            )
+        )
+    if check_compliance_doc:
+        violations.extend(check_compliance_pack_doc(resolved_projects))
+    if check_goals:
+        violations.extend(check_goal_traceability(repo_dirs))
 
     checked_logs, log_v = check_phase_logs(resolved_projects, repo_dirs, check_phase_log_specs)
     violations.extend(log_v)
@@ -521,7 +1093,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--all-repos",
         action="store_true",
-        help="Audit spanskikh and all 4 dev repositories in projects root.",
+        help="Audit spanskikh and all 5 dev repositories in projects root.",
     )
     parser.add_argument(
         "--projects-root",
@@ -562,6 +1134,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Maximum single-line Python string literal length (default: 85).",
     )
     parser.add_argument(
+        "--check-sdlc",
+        action="store_true",
+        help="Enforce frozen v1.0.0 SDLC conformance invariants (CR-032).",
+    )
+    parser.add_argument(
+        "--require-symlinks",
+        action="store_true",
+        help="Require workspace GEMINI.md and AGENTS.md symlinks (CAPA-008).",
+    )
+    parser.add_argument(
+        "--check-compliance-doc",
+        action="store_true",
+        help="Verify spanskikh/docs/COMPLIANCE_PACK.md clauses (CR-033).",
+    )
+    parser.add_argument(
+        "--check-goals",
+        action="store_true",
+        help="Enforce CAPA-018 7-pillar goal traceability & dual-audience demos.",
+    )
+    parser.add_argument(
         "--format",
         choices=("json", "summary"),
         default="json",
@@ -577,6 +1169,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         check_phase_log_specs=tuple(args.check_phase_logs or ()),
         sbom_paths=tuple(args.sbom_paths or ()),
         max_string_len=int(args.max_string_len),
+        check_sdlc=bool(args.check_sdlc),
+        require_symlinks=bool(args.require_symlinks),
+        check_compliance_doc=bool(args.check_compliance_doc),
+        check_goals=bool(args.check_goals),
     )
 
     if args.format == "summary":

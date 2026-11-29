@@ -86,7 +86,12 @@ def test_detect_runtime_topology_rejects_invalid_mode() -> None:
         detect_runtime_topology({"CLUSTER_TOPOLOGY": "invalid-mode"})
 
 
-def test_cli_json_and_env_formats(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_json_and_env_formats(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("CLUSTER_TOPOLOGY", "container")
     rc_json = main(["--format", "json", "--mode", "host", "--repo-root", str(tmp_path)])
     assert rc_json == 0
     out_json = capsys.readouterr().out
@@ -96,6 +101,7 @@ def test_cli_json_and_env_formats(tmp_path: Path, capsys: pytest.CaptureFixture[
     assert payload["CLUSTER_PG_HOST"] == "127.0.0.1"
     assert payload["AUDIT_DB_PATH"] == str(tmp_path / "data" / "audit.duckdb")
 
+    monkeypatch.setenv("CLUSTER_TOPOLOGY", "host")
     rc_env = main(["--format", "env", "--mode", "container", "--repo-root", str(tmp_path)])
     assert rc_env == 0
     out_env = capsys.readouterr().out
@@ -115,6 +121,7 @@ def test_run_integration_script_dry_run() -> None:
         env={
             "PATH": f"{py_dir}:/usr/bin:/bin",
             "PYTHON_BIN": sys.executable,
+            "CLUSTER_TOPOLOGY": "host",
             "OLLAMA_URL": "http://ollama:11434",
             "POSTGRES_DSN": ("postgresql://dev:devpass@host.docker.internal:15432/interview_ops"),
             "AUDIT_DB_PATH": "/app/data/audit.duckdb",

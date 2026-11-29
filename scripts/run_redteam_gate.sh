@@ -38,7 +38,7 @@ if [ "${#REDTEAM_ARGS[@]}" -eq 0 ]; then
 fi
 
 if [ "${DRY_RUN}" -eq 1 ]; then
-  echo "=== DRY-RUN PYRIT RED-TEAM GATE (CR-030) ==="
+  echo "=== DRY-RUN ADVERSARIAL RED-TEAM GATE (CR-030) ==="
   echo "PROJECTS_DIR=${PROJECTS_DIR}"
   echo "PYTHON_BIN=${PYTHON_BIN}"
   echo "CMD: ./scripts/run_logged.sh cr030_redteam_gate -- ${PYTHON_BIN} -m sandbox_init.redteam ${REDTEAM_ARGS[*]}"

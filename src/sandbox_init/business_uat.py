@@ -31,7 +31,7 @@ from sandbox_init.topology import build_topology_env
 from sandbox_init.trace import build_root_trace_context
 from sandbox_init.verifier import verify_cluster_plan
 
-UatScenarioId = Literal["UAT-1", "UAT-2", "UAT-3", "UAT-4", "UAT-5"]
+UatScenarioId = Literal["UAT-1", "UAT-2", "UAT-3", "UAT-4", "UAT-5", "UAT-6"]
 ProductGuideStatus = Literal["verified", "skipped_missing", "failed"]
 
 ALL_UAT_SCENARIOS: tuple[UatScenarioId, ...] = (
@@ -40,6 +40,7 @@ ALL_UAT_SCENARIOS: tuple[UatScenarioId, ...] = (
     "UAT-3",
     "UAT-4",
     "UAT-5",
+    "UAT-6",
 )
 
 REQUIRED_GUIDE_SECTIONS: tuple[str, ...] = (
@@ -47,6 +48,7 @@ REQUIRED_GUIDE_SECTIONS: tuple[str, ...] = (
     "### 3.2 `abstract-ops`",
     "### 3.3 `interview-ops`",
     "### 3.4 `hostel-ops`",
+    "### 3.5 `logistics-ops`",
     "## 4. Unified Multi-Agent Supervisor Workflow",
 )
 
@@ -63,6 +65,13 @@ REQUIRED_GUIDE_TOOLS: tuple[str, ...] = (
     "audit_hostel_checkin",
     "ingest_operator_checkin_note",
     "mark_bed_cleaned",
+    "reconcile_inbound",
+    "verify_slotting",
+    "classify_customs",
+    "plan_delivery_route",
+    "apply_order_webhook",
+    "query_audit_trail",
+    "run_order_pipeline",
 )
 
 
@@ -83,7 +92,7 @@ class UatScenarioResult(BaseModel):
 
 
 class BusinessUatReport(BaseModel):
-    """Aggregated End-to-End Business UAT report across UAT-1..UAT-5 workflows."""
+    """Aggregated End-to-End Business UAT report across UAT-1..UAT-6 workflows."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -168,6 +177,7 @@ async def _run_uat_1_capacity_and_sbom(
     topo_env = build_topology_env(
         env={"OLLAMA_URL": "http://ollama:11434"},
         repo_root=DEFAULT_REPO_ROOT,
+        in_container=False,
     )
     topo_ok = "127.0.0.1" in topo_env.get("OLLAMA_URL", "")
 
@@ -672,24 +682,24 @@ async def _run_uat_5_unified_enterprise_workflow(
     invariants: list[str] = []
     if (
         chain_report.overall_status == "SAT"
-        and chain_report.completed_hops == 4
+        and chain_report.completed_hops == 5
         and not chain_report.short_circuited
     ):
-        invariants.append("four_hop_fastmcp_stdio_supervisor_chain_sat")
-    if chain_report.total_tools_discovered == 12 and chain_report.disjoint_tool_namespace:
-        invariants.append("twelve_tool_fastmcp_namespace_disjoint")
+        invariants.append("five_hop_fastmcp_stdio_supervisor_chain_sat")
+    if chain_report.total_tools_discovered == 19 and chain_report.disjoint_tool_namespace:
+        invariants.append("nineteen_tool_fastmcp_namespace_disjoint")
     if all(
         h.trace_id == chain_report.trace_id and h.parent_span_id == chain_report.root_span_id
         for h in chain_report.hops
     ):
-        invariants.append("w3c_openinference_trace_id_correlated_4_hops")
-    if golden_report.passed and golden_report.scenarios_verified == 5:
-        invariants.append("five_scenario_golden_trace_replay_verified")
+        invariants.append("w3c_openinference_trace_id_correlated_5_hops")
+    if golden_report.passed and golden_report.scenarios_verified == 6:
+        invariants.append("six_scenario_golden_trace_replay_verified")
 
     passed = len(invariants) == 4
     return UatScenarioResult(
         uat_id="UAT-5",
-        title="Unified 4-Hop Enterprise Supervisor & Golden Trace Replay",
+        title="Unified 5-Hop Enterprise Supervisor & Golden Trace Replay",
         product_guide_section="Section 4 (Unified Multi-Agent Supervisor)",
         stakeholder_role="Enterprise Multi-Agent Operator & QA Architect",
         target_repos=[
@@ -697,6 +707,7 @@ async def _run_uat_5_unified_enterprise_workflow(
             "abstract-ops",
             "interview-ops",
             "hostel-ops",
+            "logistics-ops",
         ],
         trace_id=chain_report.trace_id,
         passed=passed,
@@ -708,6 +719,226 @@ async def _run_uat_5_unified_enterprise_workflow(
             "disjoint_tool_namespace": chain_report.disjoint_tool_namespace,
             "golden_scenarios_verified": golden_report.scenarios_verified,
             "golden_mismatches": len(golden_report.mismatches),
+        },
+    )
+
+
+async def _run_uat_6_logistics_and_sbom(
+    *,
+    suite_id: str,
+    projects_root: Path,
+    scratch_dir: Path,
+    deterministic_trace: bool,
+) -> UatScenarioResult:
+    ctx = build_root_trace_context(
+        f"uat:{suite_id}:UAT-6",
+        deterministic=deterministic_trace,
+    )
+    dry_bin = {
+        "bin_id": "BIN-DRY-A1",
+        "aisle": 1,
+        "bay": 1,
+        "temp_zone": "dry",
+        "max_weight_kg": 100.0,
+        "max_volume_cm3": 500000.0,
+        "allow_fragile": True,
+    }
+    unsat_slot_res = await _call_worker_tool(
+        "logistics-ops",
+        "verify_slotting",
+        {
+            "order_id": "ORD-UAT6-UNSAT",
+            "skus": [
+                {
+                    "sku_id": "SKU-DAIRY-01",
+                    "name": "Chilled Dairy Pack",
+                    "temp_zone": "chilled",
+                    "cargo_class": "food",
+                    "unit_weight_kg": 1.0,
+                    "unit_volume_cm3": 1500.0,
+                    "fragile": False,
+                }
+            ],
+            "bins": [dry_bin],
+            "proposal": {
+                "assignments": [
+                    {
+                        "sku_id": "SKU-DAIRY-01",
+                        "bin_id": "BIN-DRY-A1",
+                        "quantity": 2,
+                    }
+                ],
+                "rationale": "Unsafe chilled placement in dry bin",
+            },
+            "quantities": {"SKU-DAIRY-01": 2},
+        },
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+    unsat_customs_res = await _call_worker_tool(
+        "logistics-ops",
+        "classify_customs",
+        {
+            "order_id": "ORD-UAT6-CUS",
+            "products": [
+                {
+                    "line_id": "CUS-BAD-01",
+                    "sku_id": "SKU-TSHIRT-01",
+                    "raw_description": (
+                        "Knitted cotton jersey T-shirt 60% cotton 20% wool"
+                    ),
+                    "origin_country": "CZ",
+                    "destination_country": "DE",
+                    "quantity": 2,
+                    "unit_value": {"amount": "25.00", "currency": "EUR"},
+                    "net_weight_kg": "0.40",
+                    "attributes": {"fiber_composition": "cotton:60,wool:20"},
+                }
+            ],
+        },
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+    sat_slot_res = await _call_worker_tool(
+        "logistics-ops",
+        "verify_slotting",
+        {
+            "order_id": "ORD-UAT6-SAT",
+            "skus": [
+                {
+                    "sku_id": "SKU-TSHIRT-01",
+                    "name": "Knitted Cotton T-Shirt",
+                    "temp_zone": "dry",
+                    "cargo_class": "general",
+                    "unit_weight_kg": 0.4,
+                    "unit_volume_cm3": 1200.0,
+                    "fragile": False,
+                }
+            ],
+            "bins": [dry_bin],
+            "proposal": {
+                "assignments": [
+                    {
+                        "sku_id": "SKU-TSHIRT-01",
+                        "bin_id": "BIN-DRY-A1",
+                        "quantity": 2,
+                    }
+                ],
+                "rationale": "Compliant dry apparel bin assignment",
+            },
+            "quantities": {"SKU-TSHIRT-01": 2},
+        },
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+    route_res = await _call_worker_tool(
+        "logistics-ops",
+        "plan_delivery_route",
+        {
+            "request": {
+                "order_id": "ORD-UAT6-ROUTE",
+                "origin_hub": "HUB-PRG",
+                "destination_country": "DE",
+                "parcel_weight_kg": 0.8,
+                "requires_cod": True,
+                "is_return": False,
+                "max_budget_eur": "25.00",
+                "max_sla_hours": 24,
+            }
+        },
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+
+    rhino_plan = ClusterPlanProposal(
+        hippo=NodeAllocation(llm_ram_gb=15, db_ram_gb=4, reserve_gb=4),
+        rhino=NodeAllocation(llm_ram_gb=0, db_ram_gb=5, reserve_gb=3),
+    )
+    rhino_verdict = verify_cluster_plan(rhino_plan)
+
+    pep610_url = "file:///" + "opt/local/editable/logistics-ops"
+    raw_bom: dict[str, Any] = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "components": [
+            {
+                "name": "logistics-ops",
+                "version": "1.0.0",
+                "purl": "pkg:pypi/logistics-ops@1.0.0",
+                "externalReferences": [{"type": "vcs", "url": pep610_url}],
+            },
+            {
+                "name": "pydantic",
+                "version": "2.9.2",
+                "purl": "pkg:pypi/pydantic@2.9.2",
+            },
+            {
+                "name": "z3-solver",
+                "version": "4.13.0",
+                "purl": "pkg:pypi/z3-solver@4.13.0",
+            },
+        ],
+    }
+    sanitized_bom, removed_refs, remaining_refs = sanitize_cyclonedx_bom(raw_bom)
+    fingerprints = verify_sanitized_bom(sanitized_bom)
+
+    invariants: list[str] = []
+    if (
+        unsat_slot_res.get("verdict") == "UNSAT"
+        and len(unsat_slot_res.get("unsat_core", [])) >= 1
+    ):
+        invariants.append("unsafe_warehouse_slotting_blocked_unsat")
+    if (
+        unsat_customs_res.get("verdict") == "UNSAT"
+        and any(
+            "TEXTILE_COMPOSITION_NOT_100" in str(lbl)
+            for lbl in unsat_customs_res.get("unsat_core", [])
+        )
+    ):
+        invariants.append("noncompliant_customs_declaration_blocked_unsat")
+    if sat_slot_res.get("verdict") == "SAT":
+        invariants.append("valid_warehouse_slotting_approved_sat")
+    if (
+        route_res.get("verdict") == "SAT"
+        and isinstance(route_res.get("selected_pudo_id"), str)
+        and bool(route_res.get("selected_pudo_id"))
+    ):
+        invariants.append("compliant_multicarrier_pudo_route_sat")
+    if (
+        rhino_verdict.status == "SAT"
+        and rhino_verdict.rhino_slack_gb == 8
+        and removed_refs == 1
+        and remaining_refs == 0
+        and len(fingerprints) == 3
+    ):
+        invariants.append("logistics_rhino_capacity_and_sbom_verified")
+
+    passed = len(invariants) == 5
+    return UatScenarioResult(
+        uat_id="UAT-6",
+        title="Logistics Slotting, Customs, PUDO Routing & SBOM Verification",
+        product_guide_section="Section 3.5 (logistics-ops)",
+        stakeholder_role="Supply-Chain Operations Director & Customs Compliance Lead",
+        target_repos=["logistics-ops"],
+        trace_id=ctx.trace_id,
+        passed=passed,
+        invariants_verified=invariants,
+        metrics={
+            "unsat_slotting_verdict": unsat_slot_res.get("verdict"),
+            "unsat_customs_verdict": unsat_customs_res.get("verdict"),
+            "sat_slotting_verdict": sat_slot_res.get("verdict"),
+            "route_verdict": route_res.get("verdict"),
+            "selected_pudo_id": route_res.get("selected_pudo_id"),
+            "rhino_slack_gb": rhino_verdict.rhino_slack_gb,
+            "removed_file_refs": removed_refs,
         },
     )
 
@@ -739,7 +970,7 @@ async def run_business_uat_suite(
     deterministic_trace: bool = True,
     require_product_guide: bool = False,
 ) -> BusinessUatReport:
-    """Execute End-to-End Business UAT workflows UAT-1..UAT-5 and log to DuckDB."""
+    """Execute End-to-End Business UAT workflows UAT-1..UAT-6 and log to DuckDB."""
     resolved_projects = (
         DEFAULT_REPO_ROOT.parent if projects_root is None else projects_root
     ).resolve()
@@ -788,7 +1019,7 @@ async def run_business_uat_suite(
                         scratch_dir=work_dir,
                         deterministic_trace=deterministic_trace,
                     )
-                else:
+                elif uat_id == "UAT-5":
                     store.close()
                     res = await _run_uat_5_unified_enterprise_workflow(
                         suite_id=suite_id,
@@ -798,6 +1029,13 @@ async def run_business_uat_suite(
                         deterministic_trace=deterministic_trace,
                     )
                     store = AuditStore(db_target)
+                else:
+                    res = await _run_uat_6_logistics_and_sbom(
+                        suite_id=suite_id,
+                        projects_root=resolved_projects,
+                        scratch_dir=work_dir,
+                        deterministic_trace=deterministic_trace,
+                    )
 
                 store.record_business_uat(
                     suite_id=suite_id,
@@ -858,7 +1096,7 @@ def _format_summary_lines(report: BusinessUatReport) -> list[str]:
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for the End-to-End Business UAT Suite (CR-031)."""
     parser = argparse.ArgumentParser(
-        description="Run End-to-End Business UAT workflows UAT-1..UAT-5."
+        description="Run End-to-End Business UAT workflows UAT-1..UAT-6."
     )
     parser.add_argument(
         "--scenario",
@@ -882,7 +1120,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--projects-root",
         type=Path,
         default=None,
-        help="Optional workspace parent directory containing all 5 repos.",
+        help="Optional workspace parent directory containing all 6 repos.",
     )
     parser.add_argument(
         "--format",

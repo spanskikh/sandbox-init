@@ -269,9 +269,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
     in_container: bool | None = None
+    override_env: dict[str, str] | None = None
     if args.mode is not None:
         in_container = args.mode == "container"
-    resolved = build_topology_env(repo_root=args.repo_root, in_container=in_container)
+        override_env = dict(os.environ)
+        override_env["CLUSTER_TOPOLOGY"] = args.mode
+    resolved = build_topology_env(
+        env=override_env,
+        repo_root=args.repo_root,
+        in_container=in_container,
+    )
     if args.warmup_ollama:
         target_models: Sequence[str] = (
             tuple(args.warmup_models) if args.warmup_models else DEFAULT_WARMUP_MODELS
