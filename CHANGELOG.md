@@ -2,6 +2,20 @@
 
 All notable changes and formal Change Requests (CRs) for `sandbox-init` are documented in this file.
 
+## [1.2.0] - 2026-12-13 — CR-041: Local Governance FastMCP Server & Static `AGENTS.md` Renderer
+### Objective & Risk Mitigated
+- **Closed Residual Risk:** Eliminates multi-repository governance instruction drift and enforces `CAPA-019` (`Architect Clarify-Gate`, `ESC-01..ESC-05` escalation brief validation/sanitization, and `CR` git pre-flight checks) over a zero-port `stdio` `FastMCP` server paired with a deterministic standalone `AGENTS.md` CLI renderer (`FEAT-015`, `CR-041`).
+- **Traceability:** Change Request `CR-041` (`FEAT-015`, `CAPA-019`).
+
+### Added & Changed
+- `src/sandbox_init/governance_mcp/{__init__,__main__,models,render_agents,server}.py` (`CR-041`, `FEAT-015`): Added zero-port `stdio` `FastMCP` server (`spanskikh-governance`) exposing SSoT read-only resources (`governance://process/devprocess`, `governance://process/gemini-router`, `governance://templates/escalation-brief`, `governance://hats/{architect,sdet,implementer}`), deterministic tools (`validate_escalation_brief`, `check_cr_preflight`), and standalone `AGENTS.md` CLI renderer (`python -m sandbox_init.governance_mcp.render_agents`).
+- `tests/test_governance_mcp.py` & `pyproject.toml` (`CR-041`, `FEAT-015`): Registered custom `ac` pytest marker and added `7` offline unit/contract tests verifying `AC-01..AC-06` (SSoT resource resolution, Pydantic/regex sanitization and `ESC-03` threshold rejection, git pre-flight branch/clean-tree/brief guards, and path-clean `AGENTS.md` rendering).
+
+### Verification Evidence
+- `./scripts/run_logged.sh cr041_ruff -- .venv/bin/ruff check src tests`: `All checks passed!` (`0` errors).
+- `./scripts/run_logged.sh cr041_mypy -- .venv/bin/mypy src tests --strict`: `Success: no issues found in 40 source files`.
+- `./scripts/run_logged.sh cr041_pytest -- .venv/bin/pytest -v -m "not integration"`: `109 passed, 3 deselected`.
+
 ## [1.0.0] - 2026-11-29 — CR-032..CR-035: Frozen SDLC Conformance Verifier, Compliance Pack, SHA-256 Evidence Bundle & 6-Repo `logistics-ops` Expansion
 ### Objective & Risk Mitigated
 - **Closed Residual Risk:** Automated frozen `v1.0.0` SDLC conformance checks (`--check-sdlc`, `--require-symlinks`), regulatory compliance dossier validation (`--check-compliance-doc`), 7-pillar goal-traceability verification (`--check-goals`), tamper-evident canonical SHA-256 Release Evidence Bundle generation/verification (`python -m sandbox_init.compliance_pack`, `./scripts/run_compliance_pack.sh`), and 5th-product `logistics-ops` cluster expansion (5-hop supervisor, `19` disjoint FastMCP tools, `6` Golden Trace scenarios, `30` adversarial regression cases, `UAT-1..UAT-6`, `5/5` product SBOMs), eliminating manual compliance-evidence assembly drift and silent artifact tampering (`FEAT-006..FEAT-008`, `FEAT-012`, `FEAT-013`, `CR-032..CR-035`, `CAPA-011`, `CAPA-018`).
