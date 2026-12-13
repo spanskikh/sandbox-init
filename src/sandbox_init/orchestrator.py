@@ -742,6 +742,118 @@ _FALLBACK_WORKER_SHIM = textwrap.dedent(
                 "trace": trace,
             }
 
+        @mcp.tool()
+        def telemetry_verify_gate_occupancy(
+            gate_occupancies: list[dict[str, Any]],
+            command_dispatches: list[dict[str, Any]] | None = None,
+            actuator_acks: list[dict[str, Any]] | None = None,
+            traceparent: str | None = None,
+            deadtime_ms: int = 150,
+            ack_timeout_ms: int = 400,
+        ) -> dict[str, Any]:
+            valid_gates = {1, 2, 3}
+            violated: list[str] = []
+            occ_bad = False
+            for idx, item in enumerate(gate_occupancies):
+                gid = int(item["gate_id"])
+                vf = int(item["valid_from_ms"])
+                vt = int(item["valid_to_ms"])
+                if gid not in valid_gates or vt <= vf:
+                    occ_bad = True
+                for other in gate_occupancies[idx + 1 :]:
+                    if str(item["tote_id"]) == str(other["tote_id"]):
+                        continue
+                    if gid == int(other["gate_id"]):
+                        o_vf = int(other["valid_from_ms"])
+                        o_vt = int(other["valid_to_ms"])
+                        if not (vt <= o_vf or o_vt <= vf):
+                            occ_bad = True
+            if occ_bad:
+                violated.append("inv_gate_occupancy_exclusivity")
+
+            fsm_state = "IDLE"
+            fsm_reason = ""
+            pending_cmd: str | None = None
+            pending_gate = 0
+            issued_ts: int | None = None
+            last_ack_ts: int | None = None
+            evts: list[tuple[int, int, int, str, dict[str, Any]]] = []
+            for idx, d in enumerate(command_dispatches or []):
+                evts.append((int(d["issued_ts_ms"]), 0, idx, "dispatch", d))
+            for idx, a in enumerate(actuator_acks or []):
+                evts.append((int(a["ack_ts_ms"]), 1, idx, "ack", a))
+            evts.sort(key=lambda x: (x[0], x[1], x[2]))
+            for _ts, _p, _i, kind, pay in evts:
+                if fsm_state == "TIMEOUT_HALT":
+                    continue
+                if kind == "dispatch":
+                    ts = int(pay["issued_ts_ms"])
+                    if fsm_state == "PENDING":
+                        fsm_state = "TIMEOUT_HALT"
+                        fsm_reason = "command_already_pending"
+                    elif last_ack_ts is not None and (
+                        ts < last_ack_ts or ts - last_ack_ts < deadtime_ms
+                    ):
+                        fsm_state = "TIMEOUT_HALT"
+                        fsm_reason = "interlock_deadtime_breach"
+                    else:
+                        fsm_state = "PENDING"
+                        pending_cmd = str(pay["command_id"])
+                        pending_gate = int(pay["gate_id"])
+                        issued_ts = ts
+                else:
+                    ats = int(pay["ack_ts_ms"])
+                    if fsm_state != "PENDING":
+                        fsm_state = "TIMEOUT_HALT"
+                        fsm_reason = "unsolicited_ack"
+                    elif str(pay["command_id"]) != pending_cmd:
+                        fsm_state = "TIMEOUT_HALT"
+                        fsm_reason = "mismatched_command_id"
+                    elif pending_gate > 0 and int(pay["gate_id"]) != pending_gate:
+                        fsm_state = "TIMEOUT_HALT"
+                        fsm_reason = "mismatched_gate_id"
+                    elif issued_ts is None or ats < issued_ts:
+                        fsm_state = "TIMEOUT_HALT"
+                        fsm_reason = "causal_inversion_ack"
+                    elif ats - issued_ts > ack_timeout_ms:
+                        fsm_state = "TIMEOUT_HALT"
+                        fsm_reason = "ack_timeout_exceeded"
+                    elif not bool(pay.get("accepted", False)):
+                        fsm_state = "TIMEOUT_HALT"
+                        fsm_reason = str(pay.get("reason") or "actuator_nack")
+                    else:
+                        fsm_state = "ACKED"
+                        pending_cmd = None
+                        pending_gate = 0
+                        issued_ts = None
+                        last_ack_ts = ats
+
+            if fsm_state == "TIMEOUT_HALT":
+                lbl = f"inv_actuator_fsm_{fsm_reason or 'timeout_halt'}"
+                violated.append(lbl)
+            tp = (
+                traceparent.strip()
+                if isinstance(traceparent, str) and traceparent.strip()
+                else "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+            )
+            parts = tp.split("-")
+            tid = parts[1] if len(parts) == 4 else "1" * 32
+            sid = parts[2] if len(parts) == 4 else "1" * 16
+            sat = not violated
+            return {
+                "sat": sat,
+                "recommended_action": "ROUTE_NORMAL" if sat else "EMERGENCY_HALT",
+                "violated_invariants": violated,
+                "unsat_core": list(violated),
+                "fsm_state": fsm_state,
+                "fsm_reason": fsm_reason,
+                "solver_ms": 0.1,
+                "traceparent": tp,
+                "trace_id": tid,
+                "span_id": sid,
+                "openinference_span_kind": "TOOL",
+            }
+
     mcp.run(transport="stdio", show_banner=False)
     """
 ).strip()
@@ -1377,13 +1489,13 @@ def _build_canonical_expected_bundle() -> GoldenTraceBundle:
     expected_specs: tuple[
         tuple[ScenarioName, Literal["SAT", "UNSAT"], bool, int, int], ...
     ] = (
-        ("sat", "SAT", False, 6, 23),
+        ("sat", "SAT", False, 6, 24),
         ("unsat-sandbox", "UNSAT", True, 1, 4),
         ("unsat-abstract", "UNSAT", True, 2, 6),
         ("unsat-interview", "UNSAT", True, 3, 9),
         ("unsat-hostel", "UNSAT", True, 4, 12),
         ("unsat-logistics", "UNSAT", True, 5, 19),
-        ("unsat-telemetry", "UNSAT", True, 6, 23),
+        ("unsat-telemetry", "UNSAT", True, 6, 24),
     )
     repo_tools: dict[HopRepo, list[str]] = {
         "sandbox-init": [
@@ -1420,6 +1532,7 @@ def _build_canonical_expected_bundle() -> GoldenTraceBundle:
             "telemetry_query_bitemporal_state",
             "telemetry_run_chaos_simulation",
             "telemetry_verify_cell_state",
+            "telemetry_verify_gate_occupancy",
         ],
     }
     fixtures: list[GoldenScenarioFixture] = []

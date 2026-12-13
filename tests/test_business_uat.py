@@ -60,7 +60,7 @@ async def test_business_uat_all_seven_scenarios_pass_and_persist_to_duckdb(
     assert by_id["UAT-4"].metrics["clean_state"] == "CLEAN"
     assert by_id["UAT-4"].metrics["total_volume_cents"] == 12000
     assert by_id["UAT-5"].metrics["completed_hops"] == 6
-    assert by_id["UAT-5"].metrics["total_tools_discovered"] == 23
+    assert by_id["UAT-5"].metrics["total_tools_discovered"] == 24
     assert by_id["UAT-5"].metrics["disjoint_tool_namespace"] is True
     assert by_id["UAT-5"].metrics["golden_scenarios_verified"] == 7
     assert by_id["UAT-6"].metrics["unsat_slotting_verdict"] == "UNSAT"
@@ -76,6 +76,19 @@ async def test_business_uat_all_seven_scenarios_pass_and_persist_to_duckdb(
     assert by_id["UAT-7"].metrics["bitemporal_value_json"] == '"CHILLED"'
     assert by_id["UAT-7"].metrics["chaos_steps"] == 10
     assert by_id["UAT-7"].metrics["chaos_deterministic"] is True
+    assert by_id["UAT-7"].metrics["gate_occupancy_sat_action"] == "ROUTE_NORMAL"
+    assert (
+        by_id["UAT-7"].metrics["gate_occupancy_unsat_action"] == "EMERGENCY_HALT"
+    )
+    assert "inv_gate_occupancy_exclusivity" in by_id["UAT-7"].metrics[
+        "gate_occupancy_unsat_core"
+    ]
+    assert by_id["UAT-7"].metrics["late_ack_fsm_state"] == "TIMEOUT_HALT"
+    assert by_id["UAT-7"].metrics["late_ack_action"] == "EMERGENCY_HALT"
+    assert (
+        "gate_occupancy_inv05_and_fsm_verified"
+        in by_id["UAT-7"].invariants_verified
+    )
 
     for sc in report.scenarios:
         assert sc.passed is True

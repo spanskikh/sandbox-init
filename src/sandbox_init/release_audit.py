@@ -25,7 +25,7 @@ ALL_CLUSTER_REPOS: tuple[str, ...] = (
     "telemetry-ops",
 )
 DEFAULT_REPO_VERSION_OVERRIDES: dict[str, str] = {
-    "telemetry-ops": "0.1.0",
+    "telemetry-ops": "0.2.0",
 }
 SKIP_DIRS: frozenset[str] = frozenset(
     {

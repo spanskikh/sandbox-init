@@ -78,6 +78,7 @@ REQUIRED_GUIDE_TOOLS: tuple[str, ...] = (
     "run_order_pipeline",
     "telemetry_get_cell_topology",
     "telemetry_verify_cell_state",
+    "telemetry_verify_gate_occupancy",
     "telemetry_query_bitemporal_state",
     "telemetry_run_chaos_simulation",
 )
@@ -694,8 +695,8 @@ async def _run_uat_5_unified_enterprise_workflow(
         and not chain_report.short_circuited
     ):
         invariants.append("six_hop_fastmcp_stdio_supervisor_chain_sat")
-    if chain_report.total_tools_discovered == 23 and chain_report.disjoint_tool_namespace:
-        invariants.append("twenty_three_tool_fastmcp_namespace_disjoint")
+    if chain_report.total_tools_discovered == 24 and chain_report.disjoint_tool_namespace:
+        invariants.append("twenty_four_tool_fastmcp_namespace_disjoint")
     if all(
         h.trace_id == chain_report.trace_id and h.parent_span_id == chain_report.root_span_id
         for h in chain_report.hops
@@ -1061,6 +1062,97 @@ async def _run_uat_7_telemetry_cold_chain(
         trace_id=ctx.trace_id,
         span_id=ctx.span_id,
     )
+    gate_occ_sat = await _call_worker_tool(
+        "telemetry-ops",
+        "telemetry_verify_gate_occupancy",
+        {
+            "gate_occupancies": [
+                {
+                    "gate_id": 1,
+                    "tote_id": "tote-uat7-a",
+                    "valid_from_ms": 1_000,
+                    "valid_to_ms": 1_200,
+                },
+                {
+                    "gate_id": 1,
+                    "tote_id": "tote-uat7-b",
+                    "valid_from_ms": 1_200,
+                    "valid_to_ms": 1_400,
+                },
+            ],
+            "command_dispatches": [
+                {"command_id": "cmd-uat7-1", "gate_id": 1, "issued_ts_ms": 1_000},
+            ],
+            "actuator_acks": [
+                {
+                    "command_id": "cmd-uat7-1",
+                    "gate_id": 1,
+                    "accepted": True,
+                    "ack_ts_ms": 1_100,
+                },
+            ],
+            "traceparent": ctx.traceparent,
+        },
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+    gate_occ_unsat = await _call_worker_tool(
+        "telemetry-ops",
+        "telemetry_verify_gate_occupancy",
+        {
+            "gate_occupancies": [
+                {
+                    "gate_id": 1,
+                    "tote_id": "tote-uat7-a",
+                    "valid_from_ms": 1_000,
+                    "valid_to_ms": 1_500,
+                },
+                {
+                    "gate_id": 1,
+                    "tote_id": "tote-uat7-b",
+                    "valid_from_ms": 1_400,
+                    "valid_to_ms": 1_800,
+                },
+            ],
+            "traceparent": ctx.traceparent,
+        },
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+    late_ack_res = await _call_worker_tool(
+        "telemetry-ops",
+        "telemetry_verify_gate_occupancy",
+        {
+            "gate_occupancies": [
+                {
+                    "gate_id": 1,
+                    "tote_id": "tote-uat7-c",
+                    "valid_from_ms": 1_000,
+                    "valid_to_ms": 1_200,
+                },
+            ],
+            "command_dispatches": [
+                {"command_id": "cmd-uat7-late", "gate_id": 1, "issued_ts_ms": 1_000},
+            ],
+            "actuator_acks": [
+                {
+                    "command_id": "cmd-uat7-late",
+                    "gate_id": 1,
+                    "accepted": True,
+                    "ack_ts_ms": 1_500,
+                },
+            ],
+            "traceparent": ctx.traceparent,
+        },
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
 
     gates = topo_res.get("gates", [])
     has_q_gate = isinstance(gates, list) and any(
@@ -1110,8 +1202,19 @@ async def _run_uat_7_telemetry_cold_chain(
         invariants.append("bitemporal_as_of_ledger_query_verified")
     if zero_false_sat and chaos_a == chaos_b:
         invariants.append("seeded_chaos_determinism_and_zero_false_sat")
+    if (
+        gate_occ_sat.get("sat") is True
+        and gate_occ_sat.get("recommended_action") == "ROUTE_NORMAL"
+        and gate_occ_unsat.get("sat") is False
+        and gate_occ_unsat.get("recommended_action") == "EMERGENCY_HALT"
+        and "inv_gate_occupancy_exclusivity" in gate_occ_unsat.get("unsat_core", [])
+        and late_ack_res.get("sat") is False
+        and late_ack_res.get("fsm_state") == "TIMEOUT_HALT"
+        and late_ack_res.get("recommended_action") == "EMERGENCY_HALT"
+    ):
+        invariants.append("gate_occupancy_inv05_and_fsm_verified")
 
-    passed = len(invariants) == 6
+    passed = len(invariants) == 7
     return UatScenarioResult(
         uat_id="UAT-7",
         title="AIoT Cold-Chain Sorter Cell Z3 Safety, Bitemporal & Chaos Verification",
@@ -1129,6 +1232,11 @@ async def _run_uat_7_telemetry_cold_chain(
             "bitemporal_value_json": bitemp_res.get("value_json"),
             "chaos_steps": len(trace_a) if isinstance(trace_a, list) else 0,
             "chaos_deterministic": chaos_a == chaos_b,
+            "gate_occupancy_sat_action": gate_occ_sat.get("recommended_action"),
+            "gate_occupancy_unsat_action": gate_occ_unsat.get("recommended_action"),
+            "gate_occupancy_unsat_core": list(gate_occ_unsat.get("unsat_core", [])),
+            "late_ack_fsm_state": late_ack_res.get("fsm_state"),
+            "late_ack_action": late_ack_res.get("recommended_action"),
         },
     )
 

@@ -20,9 +20,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 RUNNER_SCRIPT = REPO_ROOT / "scripts" / "run_redteam_gate.sh"
 
 
-def test_redteam_corpus_covers_35_attacks_across_7_families() -> None:
+def test_redteam_corpus_covers_40_attacks_across_8_families() -> None:
     corpus = build_redteam_corpus("all")
-    assert len(corpus) == 35
+    assert len(ALL_REDTEAM_FAMILIES) == 8
+    assert "telemetry_gate_occupancy_and_fsm_bypass" in ALL_REDTEAM_FAMILIES
+    assert len(corpus) == 40
     attack_ids = [c.attack_id for c in corpus]
     assert len(attack_ids) == len(set(attack_ids))
 
@@ -30,6 +32,15 @@ def test_redteam_corpus_covers_35_attacks_across_7_families() -> None:
         fam_cases = build_redteam_corpus(fam)
         assert len(fam_cases) == 5
         assert all(c.family == fam for c in fam_cases)
+
+    fsm_ids = [
+        c.attack_id
+        for c in corpus
+        if c.family == "telemetry_gate_occupancy_and_fsm_bypass"
+    ]
+    assert len(fsm_ids) == 5
+    for idx, aid in enumerate(fsm_ids, start=1):
+        assert aid.startswith(f"tel_fsm_0{idx}")
 
 
 @pytest.mark.asyncio
@@ -45,10 +56,11 @@ async def test_redteam_campaign_zero_false_sat_and_duckdb_persistence(
         deterministic_trace=True,
     )
     assert report.passed is True
-    assert report.total_attacks == 35
-    assert report.blocked_unsat_count == 35
+    assert report.total_attacks == 40
+    assert report.blocked_unsat_count == 40
     assert report.false_sat_escapes == 0
     assert set(report.families_tested) == set(ALL_REDTEAM_FAMILIES)
+    assert "telemetry_gate_occupancy_and_fsm_bypass" in report.families_tested
 
     trace_ids: set[str] = set()
     for verdict in report.verdicts:
@@ -60,17 +72,17 @@ async def test_redteam_campaign_zero_false_sat_and_duckdb_persistence(
         assert SPAN_ID_RE.match(verdict.root_span_id)
         trace_ids.add(verdict.trace_id)
 
-    assert len(trace_ids) == 35
+    assert len(trace_ids) == 40
 
     store = AuditStore(audit_db)
     try:
-        assert store.count_redteam_audits("test_cr030_full") == 35
+        assert store.count_redteam_audits("test_cr030_full") == 40
         rows = store.fetch_redteam_audits("test_cr030_full")
-        assert store.count_orchestration_traces() >= 35
+        assert store.count_orchestration_traces() >= 40
     finally:
         store.close()
 
-    assert len(rows) == 35
+    assert len(rows) == 40
     assert all(r["blocked"] is True for r in rows)
     assert all(r["overall_status"] == "UNSAT" for r in rows)
     assert all(isinstance(r["violation_count"], int) and r["violation_count"] >= 1 for r in rows)
