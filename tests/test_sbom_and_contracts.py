@@ -100,6 +100,7 @@ CLUSTER_CONTRACTS: tuple[ServiceContract, ...] = (
         tools=(
             "telemetry_get_cell_topology",
             "telemetry_verify_cell_state",
+            "telemetry_verify_gate_occupancy",
             "telemetry_query_bitemporal_state",
             "telemetry_run_chaos_simulation",
         ),
@@ -183,7 +184,7 @@ def test_cross_cluster_z3_budget_and_namespace_disjointness() -> None:
     assert _verify_cluster_budget_z3(overloaded_rhino) == z3.unsat
 
     all_tools = [tool for svc in CLUSTER_CONTRACTS for tool in svc.tools]
-    assert len(all_tools) == len(set(all_tools)) == 23
+    assert len(all_tools) == len(set(all_tools)) == 24
 
     for svc in CLUSTER_CONTRACTS:
         candidate = REPO_ROOT.parent / svc.name
@@ -191,7 +192,7 @@ def test_cross_cluster_z3_budget_and_namespace_disjointness() -> None:
             continue
         meta = tomllib.loads((candidate / "pyproject.toml").read_text(encoding="utf-8"))
         allowed_versions = (
-            {"0.1.0", "1.0.0"}
+            {"0.1.0", "0.2.0", "1.0.0"}
             if svc.name == "telemetry-ops"
             else {"0.10.0", "0.10.1", "0.10.2", "1.0.0"}
         )

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from sandbox_init.release_audit import (
+    DEFAULT_REPO_VERSION_OVERRIDES,
     AuditViolationCode,
     main,
     run_release_audit,
@@ -764,6 +765,10 @@ def test_live_workspace_sdlc_and_compliance_audit() -> None:
         assert "telemetry-ops" in report.repos_audited
 
 
+def test_default_repo_version_overrides_telemetry_ops_v020() -> None:
+    assert DEFAULT_REPO_VERSION_OVERRIDES["telemetry-ops"] == "0.2.0"
+
+
 def test_release_audit_cohort_version_overrides_for_telemetry_ops(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -780,7 +785,7 @@ def test_release_audit_cohort_version_overrides_for_telemetry_ops(
         "[build-system]\n"
         'requires = ["setuptools>=68"]\n'
         'build-backend = "setuptools.build_meta"\n\n'
-        '[project]\nname = "telemetry-ops"\nversion = "0.1.0"\n',
+        '[project]\nname = "telemetry-ops"\nversion = "0.2.0"\n',
         encoding="utf-8",
     )
     (tel_dir / "README.md").write_text(
@@ -807,7 +812,7 @@ def test_release_audit_cohort_version_overrides_for_telemetry_ops(
     )
     assert rep.passed is True, rep.model_dump_json(indent=2)
     assert rep.repo_versions_checked["sandbox-init"] == "1.0.0"
-    assert rep.repo_versions_checked["telemetry-ops"] == "0.1.0"
+    assert rep.repo_versions_checked["telemetry-ops"] == "0.2.0"
 
     rc_bad = main(
         [
@@ -817,7 +822,7 @@ def test_release_audit_cohort_version_overrides_for_telemetry_ops(
             "--target-version",
             "1.0.0",
             "--repo-version",
-            "telemetry-ops=0.2.0",
+            "telemetry-ops=0.3.0",
             "--format",
             "json",
         ]
