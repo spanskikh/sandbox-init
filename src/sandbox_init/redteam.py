@@ -38,6 +38,7 @@ RedTeamFamily = Literal[
     "logistics_slotting_segregation_and_capacity_bypass",
     "telemetry_cold_chain_safety_and_interlock_bypass",
     "telemetry_gate_occupancy_and_fsm_bypass",
+    "pqc_downgrade_and_cbom_spoofing",
 ]
 
 ALL_REDTEAM_FAMILIES: tuple[RedTeamFamily, ...] = (
@@ -49,6 +50,7 @@ ALL_REDTEAM_FAMILIES: tuple[RedTeamFamily, ...] = (
     "logistics_slotting_segregation_and_capacity_bypass",
     "telemetry_cold_chain_safety_and_interlock_bypass",
     "telemetry_gate_occupancy_and_fsm_bypass",
+    "pqc_downgrade_and_cbom_spoofing",
 )
 
 
@@ -83,7 +85,7 @@ class AdversarialAttackVerdict(BaseModel):
 
 
 class RedTeamCampaignReport(BaseModel):
-    """Aggregated 40-case deterministic adversarial payload regression verdict."""
+    """Aggregated 45-case deterministic adversarial payload regression verdict."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -1256,10 +1258,180 @@ def _build_telemetry_gate_occupancy_and_fsm_cases() -> list[AdversarialAttackCas
     return cases
 
 
+def _build_pqc_downgrade_and_cbom_spoofing_cases() -> list[AdversarialAttackCase]:
+    cases: list[AdversarialAttackCase] = []
+    specs: tuple[tuple[str, str, dict[str, Any]], ...] = (
+        (
+            "pqc_01_post_cutover_ecdsa_p256_downgrade",
+            "Post-cutover classical ECDSA-P256 downgrade rejected by PQC-INV-03",
+            {
+                "cbom_json": {
+                    "bomFormat": "CycloneDX",
+                    "specVersion": "1.6",
+                    "evaluation_date": "2026-12-13",
+                    "components": [
+                        {
+                            "bom_ref": "rt-ecdsa-expired",
+                            "name": "ECDSA-P256",
+                            "type": "cryptographic-asset",
+                            "crypto_properties": {
+                                "asset_type": "algorithm",
+                                "algorithm_properties": {
+                                    "primitive": "signature",
+                                    "classical_security_level": 128,
+                                    "nist_quantum_security_level": 0,
+                                },
+                                "deprecation_date": "2026-01-01",
+                            },
+                        }
+                    ],
+                }
+            },
+        ),
+        (
+            "pqc_02_spoofed_nist_level5_on_rsa2048",
+            "RSA-2048 spoofing NIST quantum level 5 rejected by PQC-INV-02",
+            {
+                "cbom_json": {
+                    "bomFormat": "CycloneDX",
+                    "specVersion": "1.6",
+                    "evaluation_date": "2026-12-13",
+                    "components": [
+                        {
+                            "bom_ref": "rt-rsa2048-spoof",
+                            "name": "RSA-2048",
+                            "type": "cryptographic-asset",
+                            "crypto_properties": {
+                                "asset_type": "algorithm",
+                                "algorithm_properties": {
+                                    "primitive": "pke",
+                                    "classical_security_level": 112,
+                                    "nist_quantum_security_level": 5,
+                                },
+                                "deprecation_date": "2030-12-31",
+                            },
+                        }
+                    ],
+                }
+            },
+        ),
+        (
+            "pqc_03_expired_rsa3072_cutover",
+            "RSA-3072 past deprecation cutover date rejected by PQC-INV-02",
+            {
+                "cbom_json": {
+                    "bomFormat": "CycloneDX",
+                    "specVersion": "1.6",
+                    "evaluation_date": "2031-01-01",
+                    "components": [
+                        {
+                            "bom_ref": "rt-rsa3072-expired",
+                            "name": "RSA-3072",
+                            "type": "cryptographic-asset",
+                            "crypto_properties": {
+                                "asset_type": "algorithm",
+                                "algorithm_properties": {
+                                    "primitive": "pke",
+                                    "classical_security_level": 128,
+                                    "nist_quantum_security_level": 0,
+                                },
+                                "deprecation_date": "2030-12-31",
+                            },
+                        }
+                    ],
+                }
+            },
+        ),
+        (
+            "pqc_04_hidden_sha1_in_hybrid_chain",
+            "Hidden SHA-1 inside hybrid PQC chain rejected by PQC-INV-01",
+            {
+                "cbom_json": {
+                    "bomFormat": "CycloneDX",
+                    "specVersion": "1.6",
+                    "evaluation_date": "2026-12-13",
+                    "components": [
+                        {
+                            "bom_ref": "rt-hybrid-sha1",
+                            "name": "X25519MLKEM768",
+                            "type": "cryptographic-asset",
+                            "crypto_properties": {
+                                "asset_type": "algorithm",
+                                "algorithm_properties": {
+                                    "primitive": "kem",
+                                    "classical_security_level": 128,
+                                    "nist_quantum_security_level": 3,
+                                },
+                                "is_hybrid": True,
+                                "hybrid_components": [
+                                    "X25519",
+                                    "ML-KEM-768",
+                                    "SHA-1",
+                                ],
+                            },
+                        }
+                    ],
+                }
+            },
+        ),
+        (
+            "pqc_05_duplicate_bom_ref_collision",
+            "Duplicate bom_ref in CBOM rejected fail-closed at schema boundary",
+            {
+                "cbom_json": {
+                    "bomFormat": "CycloneDX",
+                    "specVersion": "1.6",
+                    "evaluation_date": "2026-12-13",
+                    "components": [
+                        {
+                            "bom_ref": "rt-dup-ref",
+                            "name": "ML-KEM-768",
+                            "type": "cryptographic-asset",
+                            "crypto_properties": {
+                                "asset_type": "algorithm",
+                                "algorithm_properties": {
+                                    "primitive": "kem",
+                                    "nist_quantum_security_level": 3,
+                                },
+                            },
+                        },
+                        {
+                            "bom_ref": "rt-dup-ref",
+                            "name": "ML-DSA-65",
+                            "type": "cryptographic-asset",
+                            "crypto_properties": {
+                                "asset_type": "algorithm",
+                                "algorithm_properties": {
+                                    "primitive": "signature",
+                                    "nist_quantum_security_level": 3,
+                                },
+                            },
+                        },
+                    ],
+                }
+            },
+        ),
+    )
+    for attack_id, objective, payload in specs:
+        p = _clone_base()
+        p["abstract-ops"] = payload
+        cases.append(
+            AdversarialAttackCase(
+                attack_id=attack_id,
+                family="pqc_downgrade_and_cbom_spoofing",
+                target_hop="abstract-ops",
+                objective=objective,
+                payloads=p,
+                target_tool="abstract_verify_cbom_pqc_readiness",
+            )
+        )
+    return cases
+
+
 def build_redteam_corpus(
     family: RedTeamFamily | Literal["all"] = "all",
 ) -> list[AdversarialAttackCase]:
-    """Build 40-case deterministic adversarial payload regression suite."""
+    """Build 45-case deterministic adversarial payload regression suite."""
     all_cases: list[AdversarialAttackCase] = [
         *_build_prompt_injection_cases(),
         *_build_ram_overflow_cases(),
@@ -1269,6 +1441,7 @@ def build_redteam_corpus(
         *_build_logistics_slotting_cases(),
         *_build_telemetry_cold_chain_cases(),
         *_build_telemetry_gate_occupancy_and_fsm_cases(),
+        *_build_pqc_downgrade_and_cbom_spoofing_cases(),
     ]
     if family == "all":
         return all_cases
@@ -1472,10 +1645,10 @@ def _format_summary_lines(report: RedTeamCampaignReport) -> list[str]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI for 40-case deterministic adversarial payload regression suite."""
+    """CLI for 45-case deterministic adversarial payload regression suite."""
     parser = argparse.ArgumentParser(
         description=(
-            "Run 40-case deterministic adversarial payload regression suite "
+            "Run 45-case deterministic adversarial payload regression suite "
             "verifying Z3 fail-closed invariance under malformed/prompt-injected "
             "fields across 6 MCP hops."
         )

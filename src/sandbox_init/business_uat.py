@@ -63,6 +63,7 @@ REQUIRED_GUIDE_TOOLS: tuple[str, ...] = (
     "record_node_memory_telemetry",
     "audit_policy_ruleset",
     "synthesize_verified_policy",
+    "abstract_verify_cbom_pqc_readiness",
     "hybrid_search_ssot",
     "generate_verified_cv_claims",
     "audit_cv_proposal",
@@ -373,6 +374,84 @@ async def _run_uat_2_compliance_and_underwriting(
         if verdict.get("status") == "SAT":
             break
 
+    cbom_sat_payload: dict[str, Any] = {
+        "cbom_json": {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "evaluation_date": "2026-12-13",
+            "components": [
+                {
+                    "bom_ref": "uat2-hybrid-kem",
+                    "name": "X25519MLKEM768",
+                    "type": "cryptographic-asset",
+                    "crypto_properties": {
+                        "asset_type": "algorithm",
+                        "algorithm_properties": {
+                            "primitive": "kem",
+                            "classical_security_level": 128,
+                            "nist_quantum_security_level": 3,
+                        },
+                        "is_hybrid": True,
+                        "hybrid_components": ["X25519", "ML-KEM-768"],
+                    },
+                },
+                {
+                    "bom_ref": "uat2-pqc-sig",
+                    "name": "ML-DSA-65",
+                    "type": "cryptographic-asset",
+                    "crypto_properties": {
+                        "asset_type": "algorithm",
+                        "algorithm_properties": {
+                            "primitive": "signature",
+                            "nist_quantum_security_level": 3,
+                        },
+                    },
+                },
+            ],
+        }
+    }
+    cbom_unsat_payload: dict[str, Any] = {
+        "cbom_json": {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "evaluation_date": "2026-12-13",
+            "components": [
+                {
+                    "bom_ref": "uat2-rsa2048-spoof",
+                    "name": "RSA-2048",
+                    "type": "cryptographic-asset",
+                    "crypto_properties": {
+                        "asset_type": "algorithm",
+                        "algorithm_properties": {
+                            "primitive": "pke",
+                            "classical_security_level": 112,
+                            "nist_quantum_security_level": 5,
+                        },
+                        "deprecation_date": "2030-12-31",
+                    },
+                }
+            ],
+        }
+    }
+    cbom_sat_res = await _call_worker_tool(
+        "abstract-ops",
+        "abstract_verify_cbom_pqc_readiness",
+        cbom_sat_payload,
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+    cbom_unsat_res = await _call_worker_tool(
+        "abstract-ops",
+        "abstract_verify_cbom_pqc_readiness",
+        cbom_unsat_payload,
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+
     invariants: list[str] = []
     if mfa_res.get("status") == "UNSAT" and len(mfa_res.get("violations", [])) >= 1:
         invariants.append("external_allow_without_mfa_blocked_unsat")
@@ -380,11 +459,18 @@ async def _run_uat_2_compliance_and_underwriting(
         invariants.append("shadowed_redundant_rule_detected_cr002")
     if repaired_res.get("status") == "SAT" and fixture_steps == 2:
         invariants.append("static_two_step_policy_audit_fixture_sat")
+    if (
+        cbom_sat_res.get("status") == "SAT"
+        and cbom_sat_res.get("readiness_pct") == 100.0
+        and cbom_unsat_res.get("status") == "UNSAT"
+        and len(cbom_unsat_res.get("violations", [])) >= 1
+    ):
+        invariants.append("pqc_cbom_readiness_v2_verified")
 
-    passed = len(invariants) == 3
+    passed = len(invariants) == 4
     return UatScenarioResult(
         uat_id="UAT-2",
-        title="RBAC MFA Guardrail, Subsumption & Two-Step Policy Audit Fixture",
+        title="RBAC MFA, Subsumption, Policy Fixture & PQC CBOM Readiness",
         product_guide_section="Section 3.2 (abstract-ops)",
         stakeholder_role="Compliance Officer & FinTech Underwriting Manager",
         target_repos=["abstract-ops"],
@@ -397,6 +483,9 @@ async def _run_uat_2_compliance_and_underwriting(
             "repaired_policy_status": repaired_res.get("status"),
             "policy_audit_fixture_steps": fixture_steps,
             "repaired_rule_count": repaired_res.get("rule_count"),
+            "cbom_pqc_sat_status": cbom_sat_res.get("status"),
+            "cbom_pqc_unsat_status": cbom_unsat_res.get("status"),
+            "cbom_pqc_readiness_pct": cbom_sat_res.get("readiness_pct"),
         },
     )
 
@@ -695,8 +784,8 @@ async def _run_uat_5_unified_enterprise_workflow(
         and not chain_report.short_circuited
     ):
         invariants.append("six_hop_fastmcp_stdio_supervisor_chain_sat")
-    if chain_report.total_tools_discovered == 24 and chain_report.disjoint_tool_namespace:
-        invariants.append("twenty_four_tool_fastmcp_namespace_disjoint")
+    if chain_report.total_tools_discovered == 25 and chain_report.disjoint_tool_namespace:
+        invariants.append("twenty_five_tool_fastmcp_namespace_disjoint")
     if all(
         h.trace_id == chain_report.trace_id and h.parent_span_id == chain_report.root_span_id
         for h in chain_report.hops

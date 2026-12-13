@@ -52,7 +52,11 @@ async def test_business_uat_all_seven_scenarios_pass_and_persist_to_duckdb(
     assert by_id["UAT-1"].metrics["removed_file_refs"] == 1
     assert by_id["UAT-2"].metrics["policy_audit_fixture_steps"] == 2
     assert by_id["UAT-2"].metrics["repaired_policy_status"] == "SAT"
+    assert by_id["UAT-2"].metrics["cbom_pqc_sat_status"] == "SAT"
+    assert by_id["UAT-2"].metrics["cbom_pqc_unsat_status"] == "UNSAT"
+    assert by_id["UAT-2"].metrics["cbom_pqc_readiness_pct"] == 100.0
     assert "static_two_step_policy_audit_fixture_sat" in by_id["UAT-2"].invariants_verified
+    assert "pqc_cbom_readiness_v2_verified" in by_id["UAT-2"].invariants_verified
     assert by_id["UAT-3"].metrics["sneak_in_status"] == "UNSAT"
     assert by_id["UAT-3"].metrics["forged_ssot_status"] == "UNSAT"
     assert by_id["UAT-3"].metrics["grounded_status"] == "SAT"
@@ -60,7 +64,7 @@ async def test_business_uat_all_seven_scenarios_pass_and_persist_to_duckdb(
     assert by_id["UAT-4"].metrics["clean_state"] == "CLEAN"
     assert by_id["UAT-4"].metrics["total_volume_cents"] == 12000
     assert by_id["UAT-5"].metrics["completed_hops"] == 6
-    assert by_id["UAT-5"].metrics["total_tools_discovered"] == 24
+    assert by_id["UAT-5"].metrics["total_tools_discovered"] == 25
     assert by_id["UAT-5"].metrics["disjoint_tool_namespace"] is True
     assert by_id["UAT-5"].metrics["golden_scenarios_verified"] == 7
     assert by_id["UAT-6"].metrics["unsat_slotting_verdict"] == "UNSAT"
