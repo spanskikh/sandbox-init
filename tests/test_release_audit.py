@@ -765,8 +765,53 @@ def test_live_workspace_sdlc_and_compliance_audit() -> None:
         assert "telemetry-ops" in report.repos_audited
 
 
-def test_default_repo_version_overrides_telemetry_ops_v020() -> None:
+def test_default_repo_version_overrides_telemetry_and_abstract_ops() -> None:
     assert DEFAULT_REPO_VERSION_OVERRIDES["telemetry-ops"] == "0.2.0"
+    assert DEFAULT_REPO_VERSION_OVERRIDES["abstract-ops"] == "2.0.0"
+
+
+def test_release_audit_cohort_version_overrides_for_abstract_ops_v200(
+    tmp_path: Path,
+) -> None:
+    ws = _seed_sdlc_workspace(tmp_path, version="1.0.0", create_symlinks=False)
+    abs_dir = ws / "abstract-ops"
+    (abs_dir / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
+    (abs_dir / "src" / "abstract_ops").mkdir(parents=True, exist_ok=True)
+    (abs_dir / "docs").mkdir(parents=True, exist_ok=True)
+    (abs_dir / ".github" / "workflows" / "ci.yml").write_text(
+        "name: CI\non: [push]\n", encoding="utf-8"
+    )
+    (abs_dir / "pyproject.toml").write_text(
+        "[build-system]\n"
+        'requires = ["setuptools>=68"]\n'
+        'build-backend = "setuptools.build_meta"\n\n'
+        '[project]\nname = "abstract-ops"\nversion = "2.0.0"\n',
+        encoding="utf-8",
+    )
+    (abs_dir / "README.md").write_text(
+        (ws / "sandbox-init" / "README.md").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (abs_dir / "docs" / "ENGINEERING_PROFILE.md").write_text(
+        (ws / "sandbox-init" / "docs" / "ENGINEERING_PROFILE.md").read_text(
+            encoding="utf-8"
+        ),
+        encoding="utf-8",
+    )
+    (abs_dir / "src" / "abstract_ops" / "ok.py").write_text(
+        'MSG = "clean abstract-ops v2 module"\n', encoding="utf-8"
+    )
+    rep = run_release_audit(
+        projects_root=ws,
+        repo_root=ws / "sandbox-init",
+        all_repos=True,
+        target_version="1.0.0",
+        check_sdlc=True,
+        check_goals=True,
+    )
+    assert rep.passed is True, rep.model_dump_json(indent=2)
+    assert rep.repo_versions_checked["sandbox-init"] == "1.0.0"
+    assert rep.repo_versions_checked["abstract-ops"] == "2.0.0"
 
 
 def test_release_audit_cohort_version_overrides_for_telemetry_ops(

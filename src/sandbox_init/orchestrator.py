@@ -302,6 +302,52 @@ _FALLBACK_WORKER_SHIM = textwrap.dedent(
         ) -> dict[str, Any]:
             return {"converged": True, "iterations": 1}
 
+        @mcp.tool()
+        def abstract_verify_cbom_pqc_readiness(
+            cbom_json: dict[str, Any],
+        ) -> dict[str, Any]:
+            comps = cbom_json.get("components", [])
+            eval_s = str(cbom_json.get("evaluation_date", "2026-12-13"))
+            seen: set[str] = set()
+            violations: list[str] = []
+            for comp in comps:
+                ref = str(comp.get("bom_ref") or comp.get("bom-ref") or "")
+                if not ref or ref in seen:
+                    violations.append(f"Duplicate or empty bom_ref: {ref}")
+                seen.add(ref)
+                name = str(comp.get("name", "")).upper()
+                cprops = comp.get("crypto_properties") or comp.get(
+                    "cryptoProperties", {}
+                )
+                aprops = cprops.get("algorithm_properties") or cprops.get(
+                    "algorithmProperties", {}
+                )
+                hyb = [str(x).upper() for x in cprops.get("hybrid_components", [])]
+                toks = [name, *hyb]
+                if any(b in t for t in toks for b in ("SHA-1", "SHA1", "MD5", "3DES")):
+                    violations.append(f"PQC-INV-01 broken primitive in {ref}")
+                lvl = aprops.get("nist_quantum_security_level")
+                dep = cprops.get("deprecation_date")
+                if "RSA-2048" in name or "RSA2048" in name:
+                    violations.append(f"PQC-INV-02 RSA-2048 rejected on {ref}")
+                elif "RSA-3072" in name or "ECDSA" in name:
+                    if not dep or eval_s > str(dep):
+                        violations.append(f"PQC-INV-02/03 expired cutover on {ref}")
+                    if isinstance(lvl, int) and lvl > 0:
+                        violations.append(f"Spoofed NIST level on {ref}")
+                elif isinstance(lvl, int) and lvl < 3:
+                    violations.append(f"PQC-INV-04 understrength PQC on {ref}")
+            total = len(comps)
+            ok = total if not violations else 0
+            pct = round(100.0 * ok / total, 2) if total else 0.0
+            return {
+                "status": "UNSAT" if violations else "SAT",
+                "total_components": total,
+                "compliant_components": ok,
+                "readiness_pct": pct,
+                "violations": violations,
+            }
+
     elif repo == "interview-ops":
         @mcp.tool()
         def hybrid_search_ssot(query: str, top_k: int = 3) -> list[dict[str, Any]]:
@@ -1489,13 +1535,13 @@ def _build_canonical_expected_bundle() -> GoldenTraceBundle:
     expected_specs: tuple[
         tuple[ScenarioName, Literal["SAT", "UNSAT"], bool, int, int], ...
     ] = (
-        ("sat", "SAT", False, 6, 24),
+        ("sat", "SAT", False, 6, 25),
         ("unsat-sandbox", "UNSAT", True, 1, 4),
-        ("unsat-abstract", "UNSAT", True, 2, 6),
-        ("unsat-interview", "UNSAT", True, 3, 9),
-        ("unsat-hostel", "UNSAT", True, 4, 12),
-        ("unsat-logistics", "UNSAT", True, 5, 19),
-        ("unsat-telemetry", "UNSAT", True, 6, 24),
+        ("unsat-abstract", "UNSAT", True, 2, 7),
+        ("unsat-interview", "UNSAT", True, 3, 10),
+        ("unsat-hostel", "UNSAT", True, 4, 13),
+        ("unsat-logistics", "UNSAT", True, 5, 20),
+        ("unsat-telemetry", "UNSAT", True, 6, 25),
     )
     repo_tools: dict[HopRepo, list[str]] = {
         "sandbox-init": [
@@ -1505,6 +1551,7 @@ def _build_canonical_expected_bundle() -> GoldenTraceBundle:
             "synthesize_valid_allocation",
         ],
         "abstract-ops": [
+            "abstract_verify_cbom_pqc_readiness",
             "audit_policy_ruleset",
             "synthesize_verified_policy",
         ],
