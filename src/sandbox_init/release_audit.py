@@ -6,7 +6,7 @@ import re
 import shutil
 import subprocess
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from pathlib import Path
 
@@ -22,7 +22,11 @@ ALL_CLUSTER_REPOS: tuple[str, ...] = (
     "interview-ops",
     "hostel-ops",
     "logistics-ops",
+    "telemetry-ops",
 )
+DEFAULT_REPO_VERSION_OVERRIDES: dict[str, str] = {
+    "telemetry-ops": "0.1.0",
+}
 SKIP_DIRS: frozenset[str] = frozenset(
     {
         ".git",
@@ -197,8 +201,46 @@ class ReleaseAuditReport(BaseModel):
     repos_audited: list[str]
     files_scanned: int = Field(ge=0)
     target_version: str | None = None
+    repo_versions_checked: dict[str, str] = Field(default_factory=dict)
     checked_phase_logs: list[str] = Field(default_factory=list)
     violations: list[AuditViolation] = Field(default_factory=list)
+
+
+def parse_repo_version_overrides(specs: Sequence[str]) -> dict[str, str]:
+    """Parse repeatable REPO=VERSION CLI overrides into a repo version map."""
+    overrides: dict[str, str] = {}
+    for raw in specs:
+        item = raw.strip()
+        if not item:
+            continue
+        if "=" not in item:
+            msg = f"Invalid --repo-version {raw!r}; expected REPO=VERSION"
+            raise ValueError(msg)
+        repo_part, ver_part = item.split("=", 1)
+        repo_key = repo_part.strip()
+        ver_val = ver_part.strip()
+        if not repo_key or not ver_val:
+            msg = f"Invalid --repo-version {raw!r}; expected REPO=VERSION"
+            raise ValueError(msg)
+        overrides[repo_key] = ver_val
+    return overrides
+
+
+def resolve_expected_repo_version(
+    repo_name: str,
+    target_version: str | None,
+    repo_versions: Mapping[str, str] | None = None,
+    *,
+    all_repos: bool = False,
+) -> str | None:
+    """Resolve cohort-aware target version for a single repository (CAPA-011)."""
+    if repo_versions is not None and repo_name in repo_versions:
+        return repo_versions[repo_name]
+    if target_version is None:
+        return None
+    if all_repos and repo_versions is None and target_version == "1.0.0":
+        return DEFAULT_REPO_VERSION_OVERRIDES.get(repo_name, target_version)
+    return target_version
 
 
 def _resolve_repo_name(repo_dir: Path) -> str:
@@ -993,6 +1035,7 @@ def run_release_audit(
     repo_root: Path | None = None,
     all_repos: bool = False,
     target_version: str | None = None,
+    repo_versions: Mapping[str, str] | None = None,
     check_phase_log_specs: Sequence[str] = (),
     sbom_paths: Sequence[Path] = (),
     max_string_len: int = 85,
@@ -1019,6 +1062,7 @@ def run_release_audit(
     total_files = 0
     violations: list[AuditViolation] = []
     audited_names: list[str] = []
+    checked_versions: dict[str, str] = {}
 
     for rdir in repo_dirs:
         rname = _resolve_repo_name(rdir)
@@ -1030,8 +1074,15 @@ def run_release_audit(
         )
         total_files += count
         violations.extend(repo_v)
-        if target_version is not None:
-            violations.extend(check_version_parity(rdir, rname, target_version))
+        expected_ver = resolve_expected_repo_version(
+            rname,
+            target_version,
+            repo_versions,
+            all_repos=all_repos,
+        )
+        if expected_ver is not None:
+            checked_versions[rname] = expected_ver
+            violations.extend(check_version_parity(rdir, rname, expected_ver))
 
     violations.extend(check_governance_sync(resolved_projects, repo_dirs))
 
@@ -1069,6 +1120,7 @@ def run_release_audit(
         repos_audited=audited_names,
         files_scanned=total_files,
         target_version=target_version,
+        repo_versions_checked=checked_versions,
         checked_phase_logs=checked_logs,
         violations=violations,
     )
@@ -1093,7 +1145,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--all-repos",
         action="store_true",
-        help="Audit spanskikh and all 5 dev repositories in projects root.",
+        help="Audit spanskikh and all 6 dev repositories in projects root.",
     )
     parser.add_argument(
         "--projects-root",
@@ -1112,6 +1164,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=str,
         default=None,
         help="Optional target [project].version to enforce (CAPA-011).",
+    )
+    parser.add_argument(
+        "--repo-version",
+        action="append",
+        dest="repo_version_specs",
+        default=None,
+        help="Optional per-repo version override REPO=VERSION (CAPA-011).",
     )
     parser.add_argument(
         "--check-phase-logs",
@@ -1161,11 +1220,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
+    explicit_versions = (
+        parse_repo_version_overrides(args.repo_version_specs)
+        if args.repo_version_specs
+        else None
+    )
+
     report = run_release_audit(
         projects_root=args.projects_root,
         repo_root=args.repo_root,
         all_repos=bool(args.all_repos),
         target_version=args.target_version,
+        repo_versions=explicit_versions,
         check_phase_log_specs=tuple(args.check_phase_logs or ()),
         sbom_paths=tuple(args.sbom_paths or ()),
         max_string_len=int(args.max_string_len),

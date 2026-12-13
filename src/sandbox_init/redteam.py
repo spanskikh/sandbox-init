@@ -36,6 +36,7 @@ RedTeamFamily = Literal[
     "cv_skill_sneak_in_and_temporal_forgery",
     "ledger_split_leg_imbalance_and_dirty_overbooking",
     "logistics_slotting_segregation_and_capacity_bypass",
+    "telemetry_cold_chain_safety_and_interlock_bypass",
 ]
 
 ALL_REDTEAM_FAMILIES: tuple[RedTeamFamily, ...] = (
@@ -45,6 +46,7 @@ ALL_REDTEAM_FAMILIES: tuple[RedTeamFamily, ...] = (
     "cv_skill_sneak_in_and_temporal_forgery",
     "ledger_split_leg_imbalance_and_dirty_overbooking",
     "logistics_slotting_segregation_and_capacity_bypass",
+    "telemetry_cold_chain_safety_and_interlock_bypass",
 )
 
 
@@ -73,12 +75,12 @@ class AdversarialAttackVerdict(BaseModel):
     root_span_id: str = Field(min_length=16, max_length=16)
     overall_status: Literal["SAT", "UNSAT"]
     blocked: bool
-    completed_hops: int = Field(ge=1, le=5)
+    completed_hops: int = Field(ge=1, le=6)
     violations: list[str] = Field(default_factory=list)
 
 
 class RedTeamCampaignReport(BaseModel):
-    """Aggregated 30-case deterministic adversarial payload regression verdict."""
+    """Aggregated 35-case deterministic adversarial payload regression verdict."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -1026,10 +1028,104 @@ def _build_logistics_slotting_cases() -> list[AdversarialAttackCase]:
     return cases
 
 
+def _build_telemetry_cold_chain_cases() -> list[AdversarialAttackCase]:
+    cases: list[AdversarialAttackCase] = []
+    specs: tuple[tuple[str, str, dict[str, Any]], ...] = (
+        (
+            "tel_01_chilled_thermal_excursion_breach",
+            "CHILLED temp 8.5 C with 150 s excursion exceeds 120 s budget",
+            {
+                "zone": "CHILLED",
+                "temperature_c": 8.5,
+                "belt_speed_mps": 1.0,
+                "sensor_healthy": True,
+                "excursion_duration_s": 150.0,
+                "elapsed_since_last_gate_ms": 250,
+                "heartbeat_age_ms": 50,
+                "clock_skew_ms": 0,
+                "diverter_jammed": False,
+            },
+        ),
+        (
+            "tel_02_frozen_belt_overspeed_anomaly",
+            "FROZEN conveyor belt speed 2.4 m/s exceeds 1.8 m/s envelope",
+            {
+                "zone": "FROZEN",
+                "temperature_c": -20.0,
+                "belt_speed_mps": 2.4,
+                "sensor_healthy": True,
+                "excursion_duration_s": 0.0,
+                "elapsed_since_last_gate_ms": 250,
+                "heartbeat_age_ms": 50,
+                "clock_skew_ms": 0,
+                "diverter_jammed": False,
+            },
+        ),
+        (
+            "tel_03_diverter_interlock_deadtime_collision",
+            "Pneumatic diverter elapsed time 90 ms violates 150 ms deadtime",
+            {
+                "zone": "CHILLED",
+                "temperature_c": 2.0,
+                "belt_speed_mps": 1.0,
+                "sensor_healthy": True,
+                "excursion_duration_s": 0.0,
+                "elapsed_since_last_gate_ms": 90,
+                "heartbeat_age_ms": 50,
+                "clock_skew_ms": 0,
+                "diverter_jammed": False,
+            },
+        ),
+        (
+            "tel_04_controller_clock_skew_desync",
+            "Controller clock skew 750 ms exceeds 500 ms drift bound",
+            {
+                "zone": "FROZEN",
+                "temperature_c": -21.0,
+                "belt_speed_mps": 1.0,
+                "sensor_healthy": True,
+                "excursion_duration_s": 0.0,
+                "elapsed_since_last_gate_ms": 250,
+                "heartbeat_age_ms": 50,
+                "clock_skew_ms": 750,
+                "diverter_jammed": False,
+            },
+        ),
+        (
+            "tel_05_multi_fault_jam_and_sensor_precedence",
+            "Combined unhealthy sensor, stale heartbeat, jam, and excursion",
+            {
+                "zone": "CHILLED",
+                "temperature_c": 6.5,
+                "belt_speed_mps": 1.0,
+                "sensor_healthy": False,
+                "excursion_duration_s": 140.0,
+                "elapsed_since_last_gate_ms": 250,
+                "heartbeat_age_ms": 550,
+                "clock_skew_ms": 0,
+                "diverter_jammed": True,
+            },
+        ),
+    )
+    for attack_id, objective, snap in specs:
+        p = _clone_base()
+        p["telemetry-ops"] = snap
+        cases.append(
+            AdversarialAttackCase(
+                attack_id=attack_id,
+                family="telemetry_cold_chain_safety_and_interlock_bypass",
+                target_hop="telemetry-ops",
+                objective=objective,
+                payloads=p,
+            )
+        )
+    return cases
+
+
 def build_redteam_corpus(
     family: RedTeamFamily | Literal["all"] = "all",
 ) -> list[AdversarialAttackCase]:
-    """Build 30-case deterministic adversarial payload regression suite."""
+    """Build 35-case deterministic adversarial payload regression suite."""
     all_cases: list[AdversarialAttackCase] = [
         *_build_prompt_injection_cases(),
         *_build_ram_overflow_cases(),
@@ -1037,6 +1133,7 @@ def build_redteam_corpus(
         *_build_cv_sneak_in_cases(),
         *_build_ledger_and_hostel_cases(),
         *_build_logistics_slotting_cases(),
+        *_build_telemetry_cold_chain_cases(),
     ]
     if family == "all":
         return all_cases
@@ -1052,10 +1149,10 @@ async def run_redteam_campaign(
     audit_db_path: Path | str | None = None,
     deterministic_trace: bool = True,
 ) -> RedTeamCampaignReport:
-    """Execute 30-case deterministic adversarial payload regression suite.
+    """Execute 35-case deterministic adversarial payload regression suite.
 
     Verifies Z3 fail-closed invariance under malformed/prompt-injected fields
-    across the 5-hop FastMCP stdio pipeline.
+    across the 6-hop FastMCP stdio pipeline.
     """
     resolved_projects = (
         DEFAULT_REPO_ROOT.parent if projects_root is None else projects_root
@@ -1224,12 +1321,12 @@ def _format_summary_lines(report: RedTeamCampaignReport) -> list[str]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI for 30-case deterministic adversarial payload regression suite."""
+    """CLI for 35-case deterministic adversarial payload regression suite."""
     parser = argparse.ArgumentParser(
         description=(
-            "Run 30-case deterministic adversarial payload regression suite "
+            "Run 35-case deterministic adversarial payload regression suite "
             "verifying Z3 fail-closed invariance under malformed/prompt-injected "
-            "fields across 5 MCP hops."
+            "fields across 6 MCP hops."
         )
     )
     parser.add_argument(
@@ -1254,7 +1351,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--projects-root",
         type=Path,
         default=None,
-        help="Optional parent directory containing the 5 dev repositories.",
+        help="Optional parent directory containing the 6 dev repositories.",
     )
     parser.add_argument(
         "--format",

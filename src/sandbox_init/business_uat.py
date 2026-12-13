@@ -31,7 +31,9 @@ from sandbox_init.topology import build_topology_env
 from sandbox_init.trace import build_root_trace_context
 from sandbox_init.verifier import verify_cluster_plan
 
-UatScenarioId = Literal["UAT-1", "UAT-2", "UAT-3", "UAT-4", "UAT-5", "UAT-6"]
+UatScenarioId = Literal[
+    "UAT-1", "UAT-2", "UAT-3", "UAT-4", "UAT-5", "UAT-6", "UAT-7"
+]
 ProductGuideStatus = Literal["verified", "skipped_missing", "failed"]
 
 ALL_UAT_SCENARIOS: tuple[UatScenarioId, ...] = (
@@ -41,6 +43,7 @@ ALL_UAT_SCENARIOS: tuple[UatScenarioId, ...] = (
     "UAT-4",
     "UAT-5",
     "UAT-6",
+    "UAT-7",
 )
 
 REQUIRED_GUIDE_SECTIONS: tuple[str, ...] = (
@@ -49,6 +52,7 @@ REQUIRED_GUIDE_SECTIONS: tuple[str, ...] = (
     "### 3.3 `interview-ops`",
     "### 3.4 `hostel-ops`",
     "### 3.5 `logistics-ops`",
+    "### 3.6 `telemetry-ops`",
     "## 4. Unified Multi-Agent Supervisor Workflow",
 )
 
@@ -72,6 +76,10 @@ REQUIRED_GUIDE_TOOLS: tuple[str, ...] = (
     "apply_order_webhook",
     "query_audit_trail",
     "run_order_pipeline",
+    "telemetry_get_cell_topology",
+    "telemetry_verify_cell_state",
+    "telemetry_query_bitemporal_state",
+    "telemetry_run_chaos_simulation",
 )
 
 
@@ -92,7 +100,7 @@ class UatScenarioResult(BaseModel):
 
 
 class BusinessUatReport(BaseModel):
-    """Aggregated End-to-End Business UAT report across UAT-1..UAT-6 workflows."""
+    """Aggregated End-to-End Business UAT report across UAT-1..UAT-7 workflows."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -682,24 +690,24 @@ async def _run_uat_5_unified_enterprise_workflow(
     invariants: list[str] = []
     if (
         chain_report.overall_status == "SAT"
-        and chain_report.completed_hops == 5
+        and chain_report.completed_hops == 6
         and not chain_report.short_circuited
     ):
-        invariants.append("five_hop_fastmcp_stdio_supervisor_chain_sat")
-    if chain_report.total_tools_discovered == 19 and chain_report.disjoint_tool_namespace:
-        invariants.append("nineteen_tool_fastmcp_namespace_disjoint")
+        invariants.append("six_hop_fastmcp_stdio_supervisor_chain_sat")
+    if chain_report.total_tools_discovered == 23 and chain_report.disjoint_tool_namespace:
+        invariants.append("twenty_three_tool_fastmcp_namespace_disjoint")
     if all(
         h.trace_id == chain_report.trace_id and h.parent_span_id == chain_report.root_span_id
         for h in chain_report.hops
     ):
-        invariants.append("w3c_openinference_trace_id_correlated_5_hops")
-    if golden_report.passed and golden_report.scenarios_verified == 6:
-        invariants.append("six_scenario_golden_trace_replay_verified")
+        invariants.append("w3c_openinference_trace_id_correlated_6_hops")
+    if golden_report.passed and golden_report.scenarios_verified == 7:
+        invariants.append("seven_scenario_golden_trace_replay_verified")
 
     passed = len(invariants) == 4
     return UatScenarioResult(
         uat_id="UAT-5",
-        title="Unified 5-Hop Enterprise Supervisor & Golden Trace Replay",
+        title="Unified 6-Hop Enterprise Supervisor & Golden Trace Replay",
         product_guide_section="Section 4 (Unified Multi-Agent Supervisor)",
         stakeholder_role="Enterprise Multi-Agent Operator & QA Architect",
         target_repos=[
@@ -708,6 +716,7 @@ async def _run_uat_5_unified_enterprise_workflow(
             "interview-ops",
             "hostel-ops",
             "logistics-ops",
+            "telemetry-ops",
         ],
         trace_id=chain_report.trace_id,
         passed=passed,
@@ -943,6 +952,187 @@ async def _run_uat_6_logistics_and_sbom(
     )
 
 
+async def _run_uat_7_telemetry_cold_chain(
+    *,
+    suite_id: str,
+    projects_root: Path,
+    scratch_dir: Path,
+    deterministic_trace: bool,
+) -> UatScenarioResult:
+    ctx = build_root_trace_context(
+        f"uat:{suite_id}:UAT-7",
+        deterministic=deterministic_trace,
+    )
+    topo_res = await _call_worker_tool(
+        "telemetry-ops",
+        "telemetry_get_cell_topology",
+        {},
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+    sat_res = await _call_worker_tool(
+        "telemetry-ops",
+        "telemetry_verify_cell_state",
+        {
+            "zone": "CHILLED",
+            "temperature_c": 2.0,
+            "belt_speed_mps": 1.0,
+            "sensor_healthy": True,
+            "excursion_duration_s": 0.0,
+            "elapsed_since_last_gate_ms": 250,
+            "heartbeat_age_ms": 50,
+            "clock_skew_ms": 0,
+            "diverter_jammed": False,
+        },
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+    thermal_res = await _call_worker_tool(
+        "telemetry-ops",
+        "telemetry_verify_cell_state",
+        {
+            "zone": "CHILLED",
+            "temperature_c": 7.5,
+            "belt_speed_mps": 1.0,
+            "sensor_healthy": True,
+            "excursion_duration_s": 150.0,
+            "elapsed_since_last_gate_ms": 250,
+            "heartbeat_age_ms": 50,
+            "clock_skew_ms": 0,
+            "diverter_jammed": False,
+        },
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+    interlock_res = await _call_worker_tool(
+        "telemetry-ops",
+        "telemetry_verify_cell_state",
+        {
+            "zone": "FROZEN",
+            "temperature_c": -20.0,
+            "belt_speed_mps": 1.0,
+            "sensor_healthy": True,
+            "excursion_duration_s": 0.0,
+            "elapsed_since_last_gate_ms": 80,
+            "heartbeat_age_ms": 50,
+            "clock_skew_ms": 0,
+            "diverter_jammed": True,
+        },
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+    bitemp_res = await _call_worker_tool(
+        "telemetry-ops",
+        "telemetry_query_bitemporal_state",
+        {
+            "entity_id": "tote-001",
+            "attribute": "zone",
+            "valid_ts_ms": 2000,
+            "tx_ts_ms": 150,
+        },
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+    chaos_a = await _call_worker_tool(
+        "telemetry-ops",
+        "telemetry_run_chaos_simulation",
+        {"seed": 42, "steps": 10, "fault_rate": 0.5},
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+    chaos_b = await _call_worker_tool(
+        "telemetry-ops",
+        "telemetry_run_chaos_simulation",
+        {"seed": 42, "steps": 10, "fault_rate": 0.5},
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+
+    gates = topo_res.get("gates", [])
+    has_q_gate = isinstance(gates, list) and any(
+        isinstance(g, dict) and g.get("gate_id") == 3 and g.get("is_quarantine_gate")
+        for g in gates
+    )
+    trace_a = chaos_a.get("trace", [])
+    zero_false_sat = isinstance(trace_a, list) and len(trace_a) == 10 and all(
+        (step.get("sat") is False)
+        for step in trace_a
+        if isinstance(step, dict) and step.get("injected_fault") != "NONE"
+    )
+
+    invariants: list[str] = []
+    if (
+        topo_res.get("cell_id") == "cell-munich-cold-01"
+        and topo_res.get("interlock_deadtime_ms") == 150
+        and topo_res.get("max_clock_skew_ms") == 500
+        and isinstance(gates, list)
+        and len(gates) == 3
+        and has_q_gate
+    ):
+        invariants.append("cell_topology_envelope_verified")
+    if (
+        sat_res.get("sat") is True
+        and sat_res.get("recommended_action") == "ROUTE_NORMAL"
+        and sat_res.get("unsat_core") == []
+    ):
+        invariants.append("nominal_chilled_tote_routed_sat")
+    if (
+        thermal_res.get("sat") is False
+        and thermal_res.get("recommended_action") == "QUARANTINE_DIVERT"
+        and "inv_thermal_excursion_budget" in thermal_res.get("unsat_core", [])
+    ):
+        invariants.append("thermal_excursion_quarantine_divert_unsat")
+    if (
+        interlock_res.get("sat") is False
+        and interlock_res.get("recommended_action") == "EMERGENCY_HALT"
+        and "inv_gate_interlock_deadtime" in interlock_res.get("unsat_core", [])
+    ):
+        invariants.append("interlock_fail_closed_emergency_halt_unsat")
+    if (
+        bitemp_res.get("found") is True
+        and bitemp_res.get("value_json") == '"CHILLED"'
+        and len(bitemp_res.get("intervals", [])) >= 1
+    ):
+        invariants.append("bitemporal_as_of_ledger_query_verified")
+    if zero_false_sat and chaos_a == chaos_b:
+        invariants.append("seeded_chaos_determinism_and_zero_false_sat")
+
+    passed = len(invariants) == 6
+    return UatScenarioResult(
+        uat_id="UAT-7",
+        title="AIoT Cold-Chain Sorter Cell Z3 Safety, Bitemporal & Chaos Verification",
+        product_guide_section="Section 3.6 (telemetry-ops)",
+        stakeholder_role="Industrial AIoT Engineer & Warehouse Automation Lead",
+        target_repos=["telemetry-ops"],
+        trace_id=ctx.trace_id,
+        passed=passed,
+        invariants_verified=invariants,
+        metrics={
+            "cell_id": topo_res.get("cell_id"),
+            "sat_action": sat_res.get("recommended_action"),
+            "thermal_action": thermal_res.get("recommended_action"),
+            "interlock_action": interlock_res.get("recommended_action"),
+            "bitemporal_value_json": bitemp_res.get("value_json"),
+            "chaos_steps": len(trace_a) if isinstance(trace_a, list) else 0,
+            "chaos_deterministic": chaos_a == chaos_b,
+        },
+    )
+
+
 def verify_product_guide_traceability(
     product_guide_path: Path,
     results: Sequence[UatScenarioResult],
@@ -970,7 +1160,7 @@ async def run_business_uat_suite(
     deterministic_trace: bool = True,
     require_product_guide: bool = False,
 ) -> BusinessUatReport:
-    """Execute End-to-End Business UAT workflows UAT-1..UAT-6 and log to DuckDB."""
+    """Execute End-to-End Business UAT workflows UAT-1..UAT-7 and log to DuckDB."""
     resolved_projects = (
         DEFAULT_REPO_ROOT.parent if projects_root is None else projects_root
     ).resolve()
@@ -1029,8 +1219,15 @@ async def run_business_uat_suite(
                         deterministic_trace=deterministic_trace,
                     )
                     store = AuditStore(db_target)
-                else:
+                elif uat_id == "UAT-6":
                     res = await _run_uat_6_logistics_and_sbom(
+                        suite_id=suite_id,
+                        projects_root=resolved_projects,
+                        scratch_dir=work_dir,
+                        deterministic_trace=deterministic_trace,
+                    )
+                else:
+                    res = await _run_uat_7_telemetry_cold_chain(
                         suite_id=suite_id,
                         projects_root=resolved_projects,
                         scratch_dir=work_dir,
@@ -1096,7 +1293,7 @@ def _format_summary_lines(report: BusinessUatReport) -> list[str]:
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for the End-to-End Business UAT Suite (CR-031)."""
     parser = argparse.ArgumentParser(
-        description="Run End-to-End Business UAT workflows UAT-1..UAT-6."
+        description="Run End-to-End Business UAT workflows UAT-1..UAT-7."
     )
     parser.add_argument(
         "--scenario",
@@ -1120,7 +1317,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--projects-root",
         type=Path,
         default=None,
-        help="Optional workspace parent directory containing all 6 repos.",
+        help="Optional workspace parent directory containing all 7 repos.",
     )
     parser.add_argument(
         "--format",

@@ -33,6 +33,7 @@ SIBLING_REPOS: tuple[str, ...] = (
     "interview-ops",
     "hostel-ops",
     "logistics-ops",
+    "telemetry-ops",
 )
 HAS_FULL_CLUSTER = all((REPO_ROOT.parent / name).is_dir() for name in SIBLING_REPOS)
 
@@ -135,6 +136,7 @@ def _seed_synthetic_sboms(sbom_dir: Path) -> None:
         "interview-ops",
         "hostel-ops",
         "logistics-ops",
+        "telemetry-ops",
     ):
         bom = {
             "bomFormat": "CycloneDX",
@@ -410,4 +412,4 @@ def test_end_to_end_cluster_evidence_bundle_generation_and_verify(
     payload = json.loads(capsys.readouterr().out)
     assert payload["passed"] is True
     assert payload["violations"] == []
-    assert payload["artifacts_verified"] >= 5
+    assert payload["artifacts_verified"] >= 10

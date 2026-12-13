@@ -21,6 +21,7 @@ from sandbox_init.release_audit import (
     COMPLIANCE_CLAUSES,
     COMPLIANCE_DISCLAIMER_RE,
     COMPLIANCE_OVERCLAIM_RE,
+    parse_repo_version_overrides,
     run_release_audit,
 )
 from sandbox_init.sbom import (
@@ -36,6 +37,7 @@ PRODUCT_REPOS: tuple[str, ...] = (
     "interview-ops",
     "hostel-ops",
     "logistics-ops",
+    "telemetry-ops",
 )
 
 _HOST_HOME_RE = re.compile("/" + "home/" + r"[A-Za-z0-9._-]+/")
@@ -549,6 +551,7 @@ def generate_cluster_evidence_bundle(
     *,
     projects_root: Path,
     target_version: str = "1.0.0",
+    repo_versions: Mapping[str, str] | None = None,
     output_path: Path | None = None,
     sbom_dir: Path | None = None,
     skip_sbom_gen: bool = False,
@@ -571,6 +574,7 @@ def generate_cluster_evidence_bundle(
         repo_root=resolved_projects / "sandbox-init",
         all_repos=True,
         target_version=target_version,
+        repo_versions=repo_versions,
         check_sdlc=True,
         require_symlinks=has_symlinks,
         check_compliance_doc=True,
@@ -587,6 +591,7 @@ def generate_cluster_evidence_bundle(
             "repos_audited": list(audit_rep.repos_audited),
             "files_scanned": audit_rep.files_scanned,
             "target_version": audit_rep.target_version,
+            "repo_versions_checked": dict(audit_rep.repo_versions_checked),
             "violation_count": len(audit_rep.violations),
             "violations": [
                 {"code": str(v.code), "repo": v.repo, "file": v.file}
@@ -694,13 +699,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--projects-root",
         type=Path,
         default=None,
-        help="Workspace root directory containing spanskikh and 5 dev repos.",
+        help="Workspace root directory containing spanskikh and 6 dev repos.",
     )
     parser.add_argument(
         "--target-version",
         type=str,
         default="1.0.0",
         help="Target release version recorded and audited (default: 1.0.0).",
+    )
+    parser.add_argument(
+        "--repo-version",
+        action="append",
+        dest="repo_version_specs",
+        default=None,
+        help="Optional per-repo version override REPO=VERSION (CAPA-011).",
     )
     parser.add_argument(
         "--sbom-dir",
@@ -791,9 +803,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if mrep.passed else 1
 
     if args.generate_bundle:
+        explicit_versions = (
+            parse_repo_version_overrides(args.repo_version_specs)
+            if args.repo_version_specs
+            else None
+        )
         bundle = generate_cluster_evidence_bundle(
             projects_root=projects_root,
             target_version=str(args.target_version),
+            repo_versions=explicit_versions,
             output_path=args.output,
             sbom_dir=args.sbom_dir,
             skip_sbom_gen=bool(args.skip_sbom_gen),

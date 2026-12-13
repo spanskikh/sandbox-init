@@ -21,7 +21,7 @@ RUNNER_SCRIPT = REPO_ROOT / "scripts" / "run_business_uat.sh"
 
 
 @pytest.mark.asyncio
-async def test_business_uat_all_six_scenarios_pass_and_persist_to_duckdb(
+async def test_business_uat_all_seven_scenarios_pass_and_persist_to_duckdb(
     tmp_path: Path,
 ) -> None:
     uat_db = tmp_path / "business_uat.duckdb"
@@ -33,8 +33,8 @@ async def test_business_uat_all_six_scenarios_pass_and_persist_to_duckdb(
         deterministic_trace=True,
     )
     assert report.passed is True
-    assert report.total_scenarios == 6
-    assert report.passed_scenarios == 6
+    assert report.total_scenarios == 7
+    assert report.passed_scenarios == 7
     assert report.failed_scenarios == 0
     guide_file = REPO_ROOT.parent / "spanskikh" / "docs" / "PRODUCT_GUIDE.md"
     if guide_file.is_file():
@@ -59,16 +59,23 @@ async def test_business_uat_all_six_scenarios_pass_and_persist_to_duckdb(
     assert by_id["UAT-3"].metrics["missing_required_skills"] == ["Kubernetes"]
     assert by_id["UAT-4"].metrics["clean_state"] == "CLEAN"
     assert by_id["UAT-4"].metrics["total_volume_cents"] == 12000
-    assert by_id["UAT-5"].metrics["completed_hops"] == 5
-    assert by_id["UAT-5"].metrics["total_tools_discovered"] == 19
+    assert by_id["UAT-5"].metrics["completed_hops"] == 6
+    assert by_id["UAT-5"].metrics["total_tools_discovered"] == 23
     assert by_id["UAT-5"].metrics["disjoint_tool_namespace"] is True
-    assert by_id["UAT-5"].metrics["golden_scenarios_verified"] == 6
+    assert by_id["UAT-5"].metrics["golden_scenarios_verified"] == 7
     assert by_id["UAT-6"].metrics["unsat_slotting_verdict"] == "UNSAT"
     assert by_id["UAT-6"].metrics["unsat_customs_verdict"] == "UNSAT"
     assert by_id["UAT-6"].metrics["sat_slotting_verdict"] == "SAT"
     assert by_id["UAT-6"].metrics["route_verdict"] == "SAT"
     assert by_id["UAT-6"].metrics["rhino_slack_gb"] == 8
     assert by_id["UAT-6"].metrics["removed_file_refs"] == 1
+    assert by_id["UAT-7"].metrics["cell_id"] == "cell-munich-cold-01"
+    assert by_id["UAT-7"].metrics["sat_action"] == "ROUTE_NORMAL"
+    assert by_id["UAT-7"].metrics["thermal_action"] == "QUARANTINE_DIVERT"
+    assert by_id["UAT-7"].metrics["interlock_action"] == "EMERGENCY_HALT"
+    assert by_id["UAT-7"].metrics["bitemporal_value_json"] == '"CHILLED"'
+    assert by_id["UAT-7"].metrics["chaos_steps"] == 10
+    assert by_id["UAT-7"].metrics["chaos_deterministic"] is True
 
     for sc in report.scenarios:
         assert sc.passed is True
@@ -77,12 +84,12 @@ async def test_business_uat_all_six_scenarios_pass_and_persist_to_duckdb(
 
     store = AuditStore(uat_db)
     try:
-        assert store.count_business_uat_runs("test_cr031_full") == 6
+        assert store.count_business_uat_runs("test_cr031_full") == 7
         rows = store.fetch_business_uat_runs("test_cr031_full")
     finally:
         store.close()
 
-    assert len(rows) == 6
+    assert len(rows) == 7
     assert [str(r["uat_id"]) for r in rows] == list(ALL_UAT_SCENARIOS)
     assert all(r["passed"] is True for r in rows)
 

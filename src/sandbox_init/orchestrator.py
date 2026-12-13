@@ -30,6 +30,7 @@ HopRepo = Literal[
     "interview-ops",
     "hostel-ops",
     "logistics-ops",
+    "telemetry-ops",
 ]
 ScenarioName = Literal[
     "sat",
@@ -38,6 +39,7 @@ ScenarioName = Literal[
     "unsat-interview",
     "unsat-hostel",
     "unsat-logistics",
+    "unsat-telemetry",
 ]
 ALL_SCENARIOS: tuple[ScenarioName, ...] = (
     "sat",
@@ -46,6 +48,7 @@ ALL_SCENARIOS: tuple[ScenarioName, ...] = (
     "unsat-interview",
     "unsat-hostel",
     "unsat-logistics",
+    "unsat-telemetry",
 )
 
 DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -55,13 +58,14 @@ HOP_ORDER: tuple[tuple[HopRepo, str], ...] = (
     ("interview-ops", "audit_cv_proposal"),
     ("hostel-ops", "audit_hostel_checkin"),
     ("logistics-ops", "verify_slotting"),
+    ("telemetry-ops", "telemetry_verify_cell_state"),
 )
 
 
 class WorkerHopResult(BaseModel):
     """Execution record and Z3 verdict for a single FastMCP stdio worker hop."""
 
-    hop_index: int = Field(ge=1, le=5)
+    hop_index: int = Field(ge=1, le=6)
     repo: HopRepo
     tool_name: str = Field(min_length=1)
     status: Literal["SAT", "UNSAT"]
@@ -82,7 +86,7 @@ class OrchestrationReport(BaseModel):
     root_span_id: str = Field(min_length=16, max_length=16)
     overall_status: Literal["SAT", "UNSAT"]
     short_circuited: bool
-    completed_hops: int = Field(ge=0, le=5)
+    completed_hops: int = Field(ge=0, le=6)
     total_tools_discovered: int = Field(ge=0)
     disjoint_tool_namespace: bool
     hops: list[WorkerHopResult] = Field(default_factory=list)
@@ -93,7 +97,7 @@ class GoldenHopExpectation(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    hop_index: int = Field(ge=1, le=5)
+    hop_index: int = Field(ge=1, le=6)
     repo: HopRepo
     tool_name: str
     status: Literal["SAT", "UNSAT"]
@@ -115,7 +119,7 @@ class GoldenScenarioFixture(BaseModel):
     root_span_id: str = Field(min_length=16, max_length=16)
     overall_status: Literal["SAT", "UNSAT"]
     short_circuited: bool
-    completed_hops: int = Field(ge=0, le=5)
+    completed_hops: int = Field(ge=0, le=6)
     total_tools_discovered: int = Field(ge=0)
     disjoint_tool_namespace: bool
     hops: list[GoldenHopExpectation] = Field(default_factory=list)
@@ -514,13 +518,237 @@ _FALLBACK_WORKER_SHIM = textwrap.dedent(
                 "final_state": "LINEHAUL_IN_TRANSIT",
             }
 
+    elif repo == "telemetry-ops":
+        import random as _rand
+
+        _TOPO: dict[str, Any] = {
+            "cell_id": "cell-munich-cold-01",
+            "min_belt_speed_mps": 0.4,
+            "max_belt_speed_mps": 1.8,
+            "interlock_deadtime_ms": 150,
+            "heartbeat_timeout_ms": 400,
+            "max_clock_skew_ms": 500,
+            "zones": {
+                "CHILLED": {
+                    "zone": "CHILLED",
+                    "min_temp_c": 0.0,
+                    "max_temp_c": 4.0,
+                    "max_excursion_s": 120.0,
+                },
+                "FROZEN": {
+                    "zone": "FROZEN",
+                    "min_temp_c": -25.0,
+                    "max_temp_c": -18.0,
+                    "max_excursion_s": 90.0,
+                },
+            },
+            "gates": [
+                {
+                    "gate_id": 1,
+                    "distance_m": 2.0,
+                    "zone": "CHILLED",
+                    "is_quarantine_gate": False,
+                },
+                {
+                    "gate_id": 2,
+                    "distance_m": 4.5,
+                    "zone": "FROZEN",
+                    "is_quarantine_gate": False,
+                },
+                {
+                    "gate_id": 3,
+                    "distance_m": 7.0,
+                    "zone": "CHILLED",
+                    "is_quarantine_gate": True,
+                },
+            ],
+        }
+        _PRIO = {
+            "EMERGENCY_HALT": 4,
+            "QUARANTINE_DIVERT": 3,
+            "BYPASS_HOLDING_LOOP": 2,
+            "ROUTE_NORMAL": 1,
+            "HEARTBEAT_OK": 0,
+        }
+
+        @mcp.tool()
+        def telemetry_get_cell_topology() -> dict[str, Any]:
+            return _TOPO
+
+        @mcp.tool()
+        def telemetry_verify_cell_state(
+            zone: str,
+            temperature_c: float,
+            belt_speed_mps: float,
+            sensor_healthy: bool = True,
+            excursion_duration_s: float = 0.0,
+            elapsed_since_last_gate_ms: int = 250,
+            heartbeat_age_ms: int = 50,
+            clock_skew_ms: int = 0,
+            diverter_jammed: bool = False,
+        ) -> dict[str, Any]:
+            zkey = zone.upper()
+            zspec = _TOPO["zones"].get(zkey)
+            if zspec is None:
+                raise ValueError(f"Unsupported zone: {zone}")
+            checks: list[tuple[str, bool, str]] = [
+                ("inv_sensor_healthy", bool(sensor_healthy), "EMERGENCY_HALT"),
+                (
+                    "inv_heartbeat_fresh",
+                    0 <= int(heartbeat_age_ms) <= 400,
+                    "EMERGENCY_HALT",
+                ),
+                (
+                    "inv_clock_skew_bound",
+                    abs(int(clock_skew_ms)) <= 500,
+                    "EMERGENCY_HALT",
+                ),
+                (
+                    "inv_belt_speed_envelope",
+                    0.4 <= float(belt_speed_mps) <= 1.8,
+                    "EMERGENCY_HALT",
+                ),
+                (
+                    "inv_gate_interlock_deadtime",
+                    int(elapsed_since_last_gate_ms) >= 150,
+                    "EMERGENCY_HALT",
+                ),
+            ]
+            in_band = zspec["min_temp_c"] <= float(temperature_c) <= zspec["max_temp_c"]
+            within_exc = 0.0 <= float(excursion_duration_s) <= zspec["max_excursion_s"]
+            checks.append(
+                (
+                    "inv_thermal_excursion_budget",
+                    in_band or within_exc,
+                    "QUARANTINE_DIVERT",
+                )
+            )
+            checks.append(
+                (
+                    "inv_diverter_operational",
+                    not bool(diverter_jammed),
+                    "BYPASS_HOLDING_LOOP",
+                )
+            )
+            violated: list[str] = []
+            winning_action = "ROUTE_NORMAL"
+            winning_core: list[str] = []
+            best_prio = 0
+            for name, ok, severity in checks:
+                if not ok:
+                    violated.append(name)
+                    if _PRIO[severity] > best_prio:
+                        best_prio = _PRIO[severity]
+                        winning_action = severity
+                        winning_core = [name]
+            return {
+                "sat": not violated,
+                "recommended_action": winning_action,
+                "violated_invariants": violated,
+                "unsat_core": winning_core,
+                "solver_ms": 0.1,
+            }
+
+        @mcp.tool()
+        def telemetry_query_bitemporal_state(
+            entity_id: str,
+            attribute: str,
+            valid_ts_ms: int,
+            tx_ts_ms: int,
+        ) -> dict[str, Any]:
+            seeded = {
+                ("tote-001", "zone"): [(1000, 5000, '"CHILLED"')],
+                ("tote-001", "stage"): [(1000, 3000, '"DIVERT_APPROACH"')],
+            }
+            rows = seeded.get((entity_id, attribute), []) if tx_ts_ms >= 100 else []
+            val_json: str | None = None
+            for vf, vt, val in rows:
+                if vf <= valid_ts_ms < vt:
+                    val_json = val
+                    break
+            return {
+                "entity_id": entity_id,
+                "attribute": attribute,
+                "valid_ts_ms": valid_ts_ms,
+                "tx_ts_ms": tx_ts_ms,
+                "found": val_json is not None,
+                "value_json": val_json,
+                "intervals": [
+                    {"valid_from_ms": vf, "valid_to_ms": vt, "value_json": val}
+                    for vf, vt, val in rows
+                ],
+            }
+
+        @mcp.tool()
+        def telemetry_run_chaos_simulation(
+            seed: int = 42,
+            steps: int = 10,
+            fault_rate: float = 0.5,
+        ) -> dict[str, Any]:
+            rng = _rand.Random(seed ^ 0x5A5A_5A5A)
+            modes = (
+                "THERMAL_EXCURSION",
+                "SENSOR_FAILURE",
+                "CLOCK_SKEW",
+                "BELT_OVERSPEED",
+                "INTERLOCK_VIOLATION",
+                "DIVERTER_JAM",
+            )
+            action_counts: dict[str, int] = {}
+            fault_counts: dict[str, int] = {}
+            trace: list[dict[str, Any]] = []
+            for idx in range(steps):
+                fault = rng.choice(modes) if rng.random() < fault_rate else "NONE"
+                kwargs: dict[str, Any] = {
+                    "zone": "CHILLED",
+                    "temperature_c": 2.0,
+                    "belt_speed_mps": 1.0,
+                }
+                if fault == "THERMAL_EXCURSION":
+                    kwargs["temperature_c"] = 8.0
+                    kwargs["excursion_duration_s"] = 150.0
+                elif fault == "SENSOR_FAILURE":
+                    kwargs["sensor_healthy"] = False
+                elif fault == "CLOCK_SKEW":
+                    kwargs["clock_skew_ms"] = 800
+                elif fault == "BELT_OVERSPEED":
+                    kwargs["belt_speed_mps"] = 2.4
+                elif fault == "INTERLOCK_VIOLATION":
+                    kwargs["elapsed_since_last_gate_ms"] = 50
+                elif fault == "DIVERTER_JAM":
+                    kwargs["diverter_jammed"] = True
+                v = telemetry_verify_cell_state(**kwargs)
+                act = str(v["recommended_action"])
+                action_counts[act] = action_counts.get(act, 0) + 1
+                fault_counts[fault] = fault_counts.get(fault, 0) + 1
+                target_gate = 3 if act == "QUARANTINE_DIVERT" else (1 if v["sat"] else 0)
+                trace.append(
+                    {
+                        "step_index": idx,
+                        "injected_fault": fault,
+                        "sat": bool(v["sat"]),
+                        "recommended_action": act,
+                        "violated_invariants": list(v["violated_invariants"]),
+                        "unsat_core": list(v["unsat_core"]),
+                        "target_gate_id": target_gate,
+                    }
+                )
+            return {
+                "seed": seed,
+                "steps": steps,
+                "fault_rate": fault_rate,
+                "action_counts": dict(sorted(action_counts.items())),
+                "fault_counts": dict(sorted(fault_counts.items())),
+                "trace": trace,
+            }
+
     mcp.run(transport="stdio", show_banner=False)
     """
 ).strip()
 
 
 def build_default_sat_payloads() -> dict[HopRepo, dict[str, Any]]:
-    """Construct verified SAT inputs for all 5 neuro-symbolic FastMCP worker hops."""
+    """Construct verified SAT inputs for all 6 neuro-symbolic FastMCP worker hops."""
     return {
         "sandbox-init": {
             "hippo_llm_gb": 15,
@@ -637,6 +865,17 @@ def build_default_sat_payloads() -> dict[HopRepo, dict[str, Any]]:
             },
             "quantities": {"SKU-TSHIRT-01": 2},
         },
+        "telemetry-ops": {
+            "zone": "CHILLED",
+            "temperature_c": 2.0,
+            "belt_speed_mps": 1.0,
+            "sensor_healthy": True,
+            "excursion_duration_s": 0.0,
+            "elapsed_since_last_gate_ms": 250,
+            "heartbeat_age_ms": 50,
+            "clock_skew_ms": 0,
+            "diverter_jammed": False,
+        },
     }
 
 
@@ -747,6 +986,18 @@ def build_unsat_payloads(failing_hop: HopRepo) -> dict[HopRepo, dict[str, Any]]:
             },
             "quantities": {"SKU-DAIRY-01": 4},
         }
+    elif failing_hop == "telemetry-ops":
+        payloads["telemetry-ops"] = {
+            "zone": "CHILLED",
+            "temperature_c": 7.5,
+            "belt_speed_mps": 1.0,
+            "sensor_healthy": True,
+            "excursion_duration_s": 150.0,
+            "elapsed_since_last_gate_ms": 250,
+            "heartbeat_age_ms": 50,
+            "clock_skew_ms": 0,
+            "diverter_jammed": False,
+        }
     return payloads
 
 
@@ -771,6 +1022,8 @@ def _extract_status(payload: dict[str, Any]) -> str:
     raw = payload.get("status")
     if raw is None:
         raw = payload.get("verdict")
+    if raw is None and isinstance(payload.get("sat"), bool):
+        return "SAT" if payload["sat"] else "UNSAT"
     return str(raw or "")
 
 
@@ -778,6 +1031,9 @@ def _extract_violations(repo: HopRepo, payload: dict[str, Any]) -> list[str]:
     raw = payload.get("violations")
     if isinstance(raw, list) and raw:
         return [str(item) for item in raw]
+    inv = payload.get("violated_invariants")
+    if isinstance(inv, list) and inv:
+        return [str(item) for item in inv]
     core = payload.get("unsat_core")
     if isinstance(core, list) and core:
         return [str(item) for item in core]
@@ -847,6 +1103,14 @@ def _build_worker_params(
         return StdioServerParameters(
             command=python_cmd,
             args=["-c", run_cmd],
+            env=env,
+        )
+
+    if repo == "telemetry-ops" and mcp_server_file.is_file():
+        env["PYTHONPATH"] = str(repo_dir / "src")
+        return StdioServerParameters(
+            command=python_cmd,
+            args=["-c", _STDIO_RUNNER_SNIPPET, "telemetry_ops.mcp_server"],
             env=env,
         )
 
@@ -1109,16 +1373,17 @@ def _compare_golden_fixture(
 
 
 def _build_canonical_expected_bundle() -> GoldenTraceBundle:
-    """Build deterministic expected Golden Trace invariant baselines for 6 scenarios."""
+    """Build deterministic expected Golden Trace invariant baselines for 7 scenarios."""
     expected_specs: tuple[
         tuple[ScenarioName, Literal["SAT", "UNSAT"], bool, int, int], ...
     ] = (
-        ("sat", "SAT", False, 5, 19),
+        ("sat", "SAT", False, 6, 23),
         ("unsat-sandbox", "UNSAT", True, 1, 4),
         ("unsat-abstract", "UNSAT", True, 2, 6),
         ("unsat-interview", "UNSAT", True, 3, 9),
         ("unsat-hostel", "UNSAT", True, 4, 12),
         ("unsat-logistics", "UNSAT", True, 5, 19),
+        ("unsat-telemetry", "UNSAT", True, 6, 23),
     )
     repo_tools: dict[HopRepo, list[str]] = {
         "sandbox-init": [
@@ -1149,6 +1414,12 @@ def _build_canonical_expected_bundle() -> GoldenTraceBundle:
             "reconcile_inbound",
             "run_order_pipeline",
             "verify_slotting",
+        ],
+        "telemetry-ops": [
+            "telemetry_get_cell_topology",
+            "telemetry_query_bitemporal_state",
+            "telemetry_run_chaos_simulation",
+            "telemetry_verify_cell_state",
         ],
     }
     fixtures: list[GoldenScenarioFixture] = []
@@ -1284,6 +1555,7 @@ def _payloads_for_scenario(name: ScenarioName) -> dict[HopRepo, dict[str, Any]]:
         "unsat-interview": "interview-ops",
         "unsat-hostel": "hostel-ops",
         "unsat-logistics": "logistics-ops",
+        "unsat-telemetry": "telemetry-ops",
     }
     return build_unsat_payloads(mapping[name])
 
@@ -1315,10 +1587,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             "unsat-interview",
             "unsat-hostel",
             "unsat-logistics",
+            "unsat-telemetry",
             "all",
         ),
         default="sat",
-        help="Verification scenario to execute across the 5-repo stdio chain.",
+        help="Verification scenario to execute across the 6-repo stdio chain.",
     )
     parser.add_argument(
         "--format",
@@ -1340,7 +1613,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--projects-root",
         type=Path,
         default=None,
-        help="Optional workspace parent directory containing the 5 repositories.",
+        help="Optional workspace parent directory containing the 6 repositories.",
     )
     parser.add_argument(
         "--record-golden",

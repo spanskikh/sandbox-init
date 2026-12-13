@@ -91,6 +91,19 @@ CLUSTER_CONTRACTS: tuple[ServiceContract, ...] = (
             "run_order_pipeline",
         ),
     ),
+    ServiceContract(
+        name="telemetry-ops",
+        node="rhino",
+        llm_ram_gb=0,
+        db_ram_gb=1,
+        reserve_gb=3,
+        tools=(
+            "telemetry_get_cell_topology",
+            "telemetry_verify_cell_state",
+            "telemetry_query_bitemporal_state",
+            "telemetry_run_chaos_simulation",
+        ),
+    ),
 )
 
 
@@ -142,6 +155,15 @@ def _extract_mcp_tool_names(mod_file: Path) -> set[str]:
                     for el in val.elts
                     if isinstance(el, ast.Constant) and isinstance(el.value, str)
                 }
+    decorated: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in node.decorator_list:
+                func_node = dec.func if isinstance(dec, ast.Call) else dec
+                if isinstance(func_node, ast.Attribute) and func_node.attr == "tool":
+                    decorated.add(node.name)
+    if decorated:
+        return decorated
     raise AssertionError(f"MCP_TOOL_NAMES not found in {mod_file}")
 
 
@@ -161,14 +183,18 @@ def test_cross_cluster_z3_budget_and_namespace_disjointness() -> None:
     assert _verify_cluster_budget_z3(overloaded_rhino) == z3.unsat
 
     all_tools = [tool for svc in CLUSTER_CONTRACTS for tool in svc.tools]
-    assert len(all_tools) == len(set(all_tools)) == 19
+    assert len(all_tools) == len(set(all_tools)) == 23
 
     for svc in CLUSTER_CONTRACTS:
         candidate = REPO_ROOT.parent / svc.name
         if not candidate.is_dir():
             continue
         meta = tomllib.loads((candidate / "pyproject.toml").read_text(encoding="utf-8"))
-        allowed_versions = {"0.10.0", "0.10.1", "0.10.2", "1.0.0"}
+        allowed_versions = (
+            {"0.1.0", "1.0.0"}
+            if svc.name == "telemetry-ops"
+            else {"0.10.0", "0.10.1", "0.10.2", "1.0.0"}
+        )
         assert meta["project"]["version"] in allowed_versions
         assert meta["project"]["requires-python"] == ">=3.12"
         mcp_test = candidate / "tests/test_mcp_contracts.py"

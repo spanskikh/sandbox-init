@@ -219,8 +219,12 @@ def generate_and_sanitize_sbom(
 
     resolved_out = output_path.resolve()
     resolved_out.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [str(cdx_bin), "environment", "-o", str(resolved_out)]
+    target_py = work_root / ".venv" / "bin" / "python"
+    if not repo_cdx.is_file() and cyclonedx_bin is None and target_py.is_file():
+        cmd.append(str(target_py))
     subprocess.run(
-        [str(cdx_bin), "environment", "-o", str(resolved_out)],
+        cmd,
         cwd=work_root,
         check=True,
     )

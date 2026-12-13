@@ -39,7 +39,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "${ALL_REPOS}" -eq 1 ]; then
-  REPOS=("sandbox-init" "abstract-ops" "interview-ops" "hostel-ops" "logistics-ops")
+  REPOS=("sandbox-init" "abstract-ops" "interview-ops" "hostel-ops" "logistics-ops" "telemetry-ops")
 else
   REPOS=("sandbox-init")
 fi
