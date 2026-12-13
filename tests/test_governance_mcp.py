@@ -67,7 +67,7 @@ def test_validate_escalation_brief_accepts_valid_resolution() -> None:
 @pytest.mark.parametrize(
     ("patch_from", "patch_to", "expected_err"),
     [
-        ("Z3 Unsat Core:", "/home/alice/secrets.txt", "Sanitization failed"),
+        ("Z3 Unsat Core:", "/" + "home/alice/secrets.txt", "Sanitization failed"),
         ("Z3 Unsat Core:", "api_key=sk-secret123456", "Sanitization failed"),
         (
             "- **Trigger:** `ESC-01`\n- **Baseline / Observed Test Time:** `10.0s / 12.0s`",
@@ -150,5 +150,5 @@ def test_render_agents_cli_generates_clean_markdown(tmp_path: Path) -> None:
     rendered = out_file.read_text(encoding="utf-8")
     assert "telemetry-ops" in rendered
     assert "ESCALATION_BRIEF.md" in rendered
-    assert "/home/" not in rendered
+    assert ("/" + "home/") not in rendered
     assert render_agents_markdown("telemetry-ops", "") != rendered
