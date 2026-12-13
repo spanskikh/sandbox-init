@@ -16,7 +16,9 @@ from sandbox_init.governance_mcp.server import (
     get_devprocess,
     get_escalation_template,
     get_hat_playbook,
+    mcp,
     validate_escalation_brief,
+    verify_cluster_manifest,
 )
 
 VALID_BRIEF_MD = """# ESCALATION BRIEF: CR-041 | telemetry-ops
@@ -152,3 +154,38 @@ def test_render_agents_cli_generates_clean_markdown(tmp_path: Path) -> None:
     assert "ESCALATION_BRIEF.md" in rendered
     assert ("/" + "home/") not in rendered
     assert render_agents_markdown("telemetry-ops", "") != rendered
+
+
+@pytest.mark.ac("AC-03")
+@pytest.mark.asyncio
+async def test_verify_cluster_manifest_tool_registered_and_deterministic() -> None:
+    tools = await mcp.list_tools()
+    tool_names = sorted(t.name for t in tools)
+    assert "verify_cluster_manifest" in tool_names
+
+    res1 = verify_cluster_manifest()
+    res2 = verify_cluster_manifest()
+    assert res1 == res2
+    assert res1["passed"] is True
+    assert res1["schema_valid"] is True
+    assert res1["z3_status"] == "SAT"
+    assert res1["total_disjoint_tools"] == 28
+    assert res1["total_offline_tests"] == 846
+    assert ("/" + "home/") not in str(res1)
+
+
+@pytest.mark.ac("AC-03")
+def test_verify_cluster_manifest_tool_rejects_tampered_manifest() -> None:
+    tmp_dir = Path(__file__).resolve().parents[2] / "tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    bad_file = tmp_dir / "cr046_gov_mcp_bad_manifest.json"
+    try:
+        bad_file.write_text('{"schema_version": "1.0.0"}', encoding="utf-8")
+        res = verify_cluster_manifest(str(bad_file))
+        assert res["passed"] is False
+        assert res["schema_valid"] is False
+        assert len(res["violations"]) >= 1
+        assert ("/" + "home/") not in str(res)
+    finally:
+        if bad_file.exists():
+            bad_file.unlink()

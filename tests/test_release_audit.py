@@ -879,3 +879,78 @@ def test_release_audit_cohort_version_overrides_for_telemetry_ops(
         and v["repo"] == "telemetry-ops"
         for v in bad_payload["violations"]
     )
+
+
+@pytest.mark.ac("AC-04")
+@pytest.mark.skipif(
+    not (REPO_ROOT.parent / "spanskikh" / "cluster_manifest.json").is_file(),
+    reason="Sibling spanskikh cluster_manifest.json absent in standalone clone",
+)
+def test_release_audit_check_manifest_passes_on_live_workspace(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rc = main(["--check-manifest", "--format", "json"])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["passed"] is True
+    assert payload["violations"] == []
+
+
+@pytest.mark.ac("AC-04")
+def test_release_audit_check_manifest_catches_version_and_test_drift(
+    tmp_path: Path,
+) -> None:
+    ws = _seed_mini_workspace(tmp_path, version="1.0.0")
+    sandbox_pkg = ws / "sandbox-init" / "src" / "sandbox_init"
+    manifest_data = {
+        "schema_version": "1.0.0",
+        "cluster_release": "CR-046",
+        "repos": {
+            "spanskikh": {
+                "version": "1.0.0",
+                "role": "governance_hub",
+                "mcp_tools": [],
+                "offline_test_count": 1,
+            },
+            "sandbox-init": {
+                "version": "2.0.0",
+                "role": "orchestrator_mcp",
+                "mcp_tools": ["check_cluster_plan"],
+                "offline_test_count": 50,
+            },
+        },
+        "redteam_families": ["prompt_injection_override"],
+        "redteam_cases": 5,
+        "uat_scenarios": ["UAT-1"],
+        "golden_scenarios": ["sat"],
+        "total_disjoint_tools": 1,
+        "total_offline_tests": 51,
+    }
+    manifest_text = json.dumps(manifest_data, indent=2, sort_keys=True) + "\n"
+    (ws / "spanskikh" / "cluster_manifest.json").write_text(
+        manifest_text, encoding="utf-8"
+    )
+    (sandbox_pkg / "_fallback_manifest.json").write_text(
+        '{"drifted": true}\n', encoding="utf-8"
+    )
+    (ws / "sandbox-init" / "tests").mkdir(parents=True, exist_ok=True)
+    (ws / "sandbox-init" / "tests" / "test_ok.py").write_text(
+        "def test_one() -> None:\n    assert True\n", encoding="utf-8"
+    )
+    (ws / "spanskikh" / "tests").mkdir(parents=True, exist_ok=True)
+    (ws / "spanskikh" / "tests" / "test_hub.py").write_text(
+        "def test_hub() -> None:\n    assert True\n", encoding="utf-8"
+    )
+
+    rep = run_release_audit(
+        projects_root=ws,
+        repo_root=ws / "sandbox-init",
+        check_manifest=True,
+    )
+    assert rep.passed is False
+    codes = {v.code for v in rep.violations}
+    assert AuditViolationCode.MANIFEST_DRIFT in codes
+    details = " | ".join(v.detail for v in rep.violations)
+    assert "fallback" in details.lower()
+    assert "version" in details.lower()
+    assert "pytest" in details.lower()

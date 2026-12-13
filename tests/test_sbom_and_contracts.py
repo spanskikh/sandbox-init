@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import z3
 
+from sandbox_init.manifest import load_cluster_manifest
 from sandbox_init.sbom import (
     CLUSTER_REQUIRED_PACKAGES,
     generate_and_sanitize_sbom,
@@ -17,6 +18,7 @@ from sandbox_init.sbom import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HIPPO_BUDGET_GB = 24
 RHINO_BUDGET_GB = 16
+CLUSTER_MANIFEST = load_cluster_manifest()
 
 
 @dataclass(frozen=True)
@@ -36,12 +38,7 @@ CLUSTER_CONTRACTS: tuple[ServiceContract, ...] = (
         llm_ram_gb=8,
         db_ram_gb=2,
         reserve_gb=4,
-        tools=(
-            "check_cluster_allocation",
-            "check_cluster_plan",
-            "synthesize_valid_allocation",
-            "record_node_memory_telemetry",
-        ),
+        tools=CLUSTER_MANIFEST.repos["sandbox-init"].mcp_tools,
     ),
     ServiceContract(
         name="abstract-ops",
@@ -49,11 +46,7 @@ CLUSTER_CONTRACTS: tuple[ServiceContract, ...] = (
         llm_ram_gb=4,
         db_ram_gb=1,
         reserve_gb=4,
-        tools=(
-            "audit_policy_ruleset",
-            "synthesize_verified_policy",
-            "abstract_verify_cbom_pqc_readiness",
-        ),
+        tools=CLUSTER_MANIFEST.repos["abstract-ops"].mcp_tools,
     ),
     ServiceContract(
         name="interview-ops",
@@ -61,11 +54,7 @@ CLUSTER_CONTRACTS: tuple[ServiceContract, ...] = (
         llm_ram_gb=3,
         db_ram_gb=1,
         reserve_gb=4,
-        tools=(
-            "hybrid_search_ssot",
-            "generate_verified_cv_claims",
-            "audit_cv_proposal",
-        ),
+        tools=CLUSTER_MANIFEST.repos["interview-ops"].mcp_tools,
     ),
     ServiceContract(
         name="hostel-ops",
@@ -73,11 +62,7 @@ CLUSTER_CONTRACTS: tuple[ServiceContract, ...] = (
         llm_ram_gb=0,
         db_ram_gb=4,
         reserve_gb=3,
-        tools=(
-            "audit_hostel_checkin",
-            "ingest_operator_checkin_note",
-            "mark_bed_cleaned",
-        ),
+        tools=CLUSTER_MANIFEST.repos["hostel-ops"].mcp_tools,
     ),
     ServiceContract(
         name="logistics-ops",
@@ -85,18 +70,7 @@ CLUSTER_CONTRACTS: tuple[ServiceContract, ...] = (
         llm_ram_gb=0,
         db_ram_gb=1,
         reserve_gb=3,
-        tools=(
-            "reconcile_inbound",
-            "verify_slotting",
-            "classify_customs",
-            "plan_delivery_route",
-            "apply_order_webhook",
-            "query_audit_trail",
-            "run_order_pipeline",
-            "logistics_verify_warehouse_flow",
-            "logistics_verify_expedition_manifest",
-            "logistics_verify_scm_plan",
-        ),
+        tools=CLUSTER_MANIFEST.repos["logistics-ops"].mcp_tools,
     ),
     ServiceContract(
         name="telemetry-ops",
@@ -104,13 +78,7 @@ CLUSTER_CONTRACTS: tuple[ServiceContract, ...] = (
         llm_ram_gb=0,
         db_ram_gb=1,
         reserve_gb=3,
-        tools=(
-            "telemetry_get_cell_topology",
-            "telemetry_verify_cell_state",
-            "telemetry_verify_gate_occupancy",
-            "telemetry_query_bitemporal_state",
-            "telemetry_run_chaos_simulation",
-        ),
+        tools=CLUSTER_MANIFEST.repos["telemetry-ops"].mcp_tools,
     ),
 )
 
@@ -191,20 +159,15 @@ def test_cross_cluster_z3_budget_and_namespace_disjointness() -> None:
     assert _verify_cluster_budget_z3(overloaded_rhino) == z3.unsat
 
     all_tools = [tool for svc in CLUSTER_CONTRACTS for tool in svc.tools]
-    assert len(all_tools) == len(set(all_tools)) == 28
+    assert len(all_tools) == len(set(all_tools)) == CLUSTER_MANIFEST.total_disjoint_tools
 
     for svc in CLUSTER_CONTRACTS:
         candidate = REPO_ROOT.parent / svc.name
         if not candidate.is_dir():
             continue
         meta = tomllib.loads((candidate / "pyproject.toml").read_text(encoding="utf-8"))
-        if svc.name == "telemetry-ops":
-            allowed_versions = {"0.1.0", "0.2.0", "1.0.0"}
-        elif svc.name in {"abstract-ops", "logistics-ops"}:
-            allowed_versions = {"1.0.0", "2.0.0"}
-        else:
-            allowed_versions = {"0.10.0", "0.10.1", "0.10.2", "1.0.0"}
-        assert meta["project"]["version"] in allowed_versions
+        expected_version = CLUSTER_MANIFEST.repos[svc.name].version
+        assert meta["project"]["version"] == expected_version
         assert meta["project"]["requires-python"] == ">=3.12"
         mcp_test = candidate / "tests/test_mcp_contracts.py"
         if mcp_test.is_file():

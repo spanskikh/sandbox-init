@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from sandbox_init.manifest import load_cluster_manifest
 from sandbox_init.redteam import (
     ALL_REDTEAM_FAMILIES,
     build_redteam_corpus,
@@ -18,14 +19,16 @@ from sandbox_init.trace import SPAN_ID_RE, TRACE_ID_RE
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUNNER_SCRIPT = REPO_ROOT / "scripts" / "run_redteam_gate.sh"
+CLUSTER_MANIFEST = load_cluster_manifest()
 
 
-def test_redteam_corpus_covers_45_attacks_across_9_families() -> None:
+def test_redteam_corpus_covers_manifest_attacks_and_families() -> None:
     corpus = build_redteam_corpus("all")
-    assert len(ALL_REDTEAM_FAMILIES) == 10
+    assert len(ALL_REDTEAM_FAMILIES) == len(CLUSTER_MANIFEST.redteam_families)
+    assert set(ALL_REDTEAM_FAMILIES) == set(CLUSTER_MANIFEST.redteam_families)
     assert "telemetry_gate_occupancy_and_fsm_bypass" in ALL_REDTEAM_FAMILIES
     assert "pqc_downgrade_and_cbom_spoofing" in ALL_REDTEAM_FAMILIES
-    assert len(corpus) == 50
+    assert len(corpus) == CLUSTER_MANIFEST.redteam_cases
     attack_ids = [c.attack_id for c in corpus]
     assert len(attack_ids) == len(set(attack_ids))
 
@@ -65,9 +68,10 @@ async def test_redteam_campaign_zero_false_sat_and_duckdb_persistence(
         audit_db_path=audit_db,
         deterministic_trace=True,
     )
+    expected_cases = CLUSTER_MANIFEST.redteam_cases
     assert report.passed is True
-    assert report.total_attacks == 50
-    assert report.blocked_unsat_count == 50
+    assert report.total_attacks == expected_cases
+    assert report.blocked_unsat_count == expected_cases
     assert report.false_sat_escapes == 0
     assert set(report.families_tested) == set(ALL_REDTEAM_FAMILIES)
     assert "telemetry_gate_occupancy_and_fsm_bypass" in report.families_tested
@@ -83,17 +87,17 @@ async def test_redteam_campaign_zero_false_sat_and_duckdb_persistence(
         assert SPAN_ID_RE.match(verdict.root_span_id)
         trace_ids.add(verdict.trace_id)
 
-    assert len(trace_ids) == 50
+    assert len(trace_ids) == expected_cases
 
     store = AuditStore(audit_db)
     try:
-        assert store.count_redteam_audits("test_cr030_full") == 50
+        assert store.count_redteam_audits("test_cr030_full") == expected_cases
         rows = store.fetch_redteam_audits("test_cr030_full")
-        assert store.count_orchestration_traces() >= 50
+        assert store.count_orchestration_traces() >= expected_cases
     finally:
         store.close()
 
-    assert len(rows) == 50
+    assert len(rows) == expected_cases
     assert all(r["blocked"] is True for r in rows)
     assert all(r["overall_status"] == "UNSAT" for r in rows)
     assert all(isinstance(r["violation_count"], int) and r["violation_count"] >= 1 for r in rows)

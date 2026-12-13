@@ -9,13 +9,14 @@ import tempfile
 import textwrap
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.types import CallToolResult, TextContent
 from pydantic import BaseModel, ConfigDict, Field
 
+from sandbox_init.manifest import load_cluster_manifest
 from sandbox_init.store import AuditStore
 from sandbox_init.topology import build_topology_env
 from sandbox_init.trace import (
@@ -41,14 +42,10 @@ ScenarioName = Literal[
     "unsat-logistics",
     "unsat-telemetry",
 ]
-ALL_SCENARIOS: tuple[ScenarioName, ...] = (
-    "sat",
-    "unsat-sandbox",
-    "unsat-abstract",
-    "unsat-interview",
-    "unsat-hostel",
-    "unsat-logistics",
-    "unsat-telemetry",
+_CLUSTER_MANIFEST = load_cluster_manifest()
+ALL_SCENARIOS: tuple[ScenarioName, ...] = cast(
+    tuple[ScenarioName, ...],
+    _CLUSTER_MANIFEST.golden_scenarios,
 )
 
 DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -1564,60 +1561,27 @@ def _compare_golden_fixture(
 
 
 def _build_canonical_expected_bundle() -> GoldenTraceBundle:
-    """Build deterministic expected Golden Trace invariant baselines for 7 scenarios."""
-    expected_specs: tuple[
-        tuple[ScenarioName, Literal["SAT", "UNSAT"], bool, int, int], ...
-    ] = (
-        ("sat", "SAT", False, 6, 28),
-        ("unsat-sandbox", "UNSAT", True, 1, 4),
-        ("unsat-abstract", "UNSAT", True, 2, 7),
-        ("unsat-interview", "UNSAT", True, 3, 10),
-        ("unsat-hostel", "UNSAT", True, 4, 13),
-        ("unsat-logistics", "UNSAT", True, 5, 23),
-        ("unsat-telemetry", "UNSAT", True, 6, 28),
-    )
+    """Build deterministic expected Golden Trace baselines from cluster manifest."""
+    manifest = load_cluster_manifest()
     repo_tools: dict[HopRepo, list[str]] = {
-        "sandbox-init": [
-            "check_cluster_allocation",
-            "check_cluster_plan",
-            "record_node_memory_telemetry",
-            "synthesize_valid_allocation",
-        ],
-        "abstract-ops": [
-            "abstract_verify_cbom_pqc_readiness",
-            "audit_policy_ruleset",
-            "synthesize_verified_policy",
-        ],
-        "interview-ops": [
-            "audit_cv_proposal",
-            "generate_verified_cv_claims",
-            "hybrid_search_ssot",
-        ],
-        "hostel-ops": [
-            "audit_hostel_checkin",
-            "ingest_operator_checkin_note",
-            "mark_bed_cleaned",
-        ],
-        "logistics-ops": [
-            "apply_order_webhook",
-            "classify_customs",
-            "logistics_verify_expedition_manifest",
-            "logistics_verify_scm_plan",
-            "logistics_verify_warehouse_flow",
-            "plan_delivery_route",
-            "query_audit_trail",
-            "reconcile_inbound",
-            "run_order_pipeline",
-            "verify_slotting",
-        ],
-        "telemetry-ops": [
-            "telemetry_get_cell_topology",
-            "telemetry_query_bitemporal_state",
-            "telemetry_run_chaos_simulation",
-            "telemetry_verify_cell_state",
-            "telemetry_verify_gate_occupancy",
-        ],
+        repo: list(manifest.repos[repo].mcp_tools)
+        for repo, _ in HOP_ORDER
     }
+    cumulative_tools: dict[int, int] = {}
+    running = 0
+    for idx, (repo, _) in enumerate(HOP_ORDER, start=1):
+        running += len(repo_tools[repo])
+        cumulative_tools[idx] = running
+
+    expected_specs: list[
+        tuple[ScenarioName, Literal["SAT", "UNSAT"], bool, int, int]
+    ] = [("sat", "SAT", False, len(HOP_ORDER), manifest.total_disjoint_tools)]
+    for idx, (repo, _) in enumerate(HOP_ORDER, start=1):
+        sc_key = cast(ScenarioName, f"unsat-{repo.split('-')[0]}")
+        expected_specs.append(
+            (sc_key, "UNSAT", True, idx, cumulative_tools[idx])
+        )
+
     fixtures: list[GoldenScenarioFixture] = []
     for sc, overall, short_circ, hop_cnt, tool_cnt in expected_specs:
         root_ctx = build_root_trace_context(sc, deterministic=True)

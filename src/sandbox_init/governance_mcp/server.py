@@ -17,6 +17,7 @@ from sandbox_init.governance_mcp.models import (
     PreflightReport,
     parse_escalation_markdown,
 )
+from sandbox_init.manifest import verify_cluster_manifest_file
 
 # Enforce stdio JSON-RPC purity: route all logs strictly to stderr.
 logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
@@ -163,3 +164,19 @@ def check_cr_preflight(repo_path: str) -> dict[str, Any]:
         reasons=reasons,
     )
     return report.model_dump(mode="json")
+
+
+@mcp.tool()
+def verify_cluster_manifest(manifest_path: str | None = None) -> dict[str, Any]:
+    """Validate cluster_manifest.json schema, Z3 invariants, and sibling alignment."""
+    ssot_root = resolve_spanskikh_root()
+    effective_path: Path | str | None = manifest_path
+    if not effective_path:
+        candidate = ssot_root / "cluster_manifest.json"
+        if candidate.is_file():
+            effective_path = candidate
+    return verify_cluster_manifest_file(
+        manifest_path=effective_path,
+        projects_root=ssot_root.parent,
+        check_siblings=True,
+    )

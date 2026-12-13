@@ -2,19 +2,28 @@ from __future__ import annotations
 
 import argparse
 import ast
+import json
 import re
 import shutil
 import subprocess
+import sys
 import tomllib
 from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from sandbox_init.manifest import (
+    ClusterManifest,
+    get_fallback_manifest_path,
+    load_cluster_manifest,
+    verify_manifest_z3,
+)
 from sandbox_init.sbom import sanitize_sbom_file
 
 DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
+_CLUSTER_MANIFEST = load_cluster_manifest()
 ALL_CLUSTER_REPOS: tuple[str, ...] = (
     "spanskikh",
     "sandbox-init",
@@ -24,11 +33,11 @@ ALL_CLUSTER_REPOS: tuple[str, ...] = (
     "logistics-ops",
     "telemetry-ops",
 )
-DEFAULT_REPO_VERSION_OVERRIDES: dict[str, str] = {
-    "abstract-ops": "2.0.0",
-    "logistics-ops": "2.0.0",
-    "telemetry-ops": "0.2.0",
-}
+if set(ALL_CLUSTER_REPOS) != set(_CLUSTER_MANIFEST.repos):
+    ALL_CLUSTER_REPOS = tuple(sorted(_CLUSTER_MANIFEST.repos))
+DEFAULT_REPO_VERSION_OVERRIDES: dict[str, str] = (
+    _CLUSTER_MANIFEST.version_overrides("1.0.0")
+)
 SKIP_DIRS: frozenset[str] = frozenset(
     {
         ".git",
@@ -181,6 +190,7 @@ class AuditViolationCode(StrEnum):
     SDLC_CONFORMANCE_FAILURE = "SDLC_CONFORMANCE_FAILURE"
     COMPLIANCE_MATRIX_GAP = "COMPLIANCE_MATRIX_GAP"
     GOAL_TRACEABILITY_GAP = "GOAL_TRACEABILITY_GAP"
+    MANIFEST_DRIFT = "MANIFEST_DRIFT"
 
 
 class AuditViolation(BaseModel):
@@ -1031,6 +1041,155 @@ def check_goal_traceability(repo_dirs: Sequence[Path]) -> list[AuditViolation]:
     return violations
 
 
+def _collect_repo_offline_pytest_count(repo_dir: Path, repo_name: str) -> int | None:
+    """Return offline pytest collected item count for repo_dir, or None on failure."""
+    venv_py = repo_dir / ".venv" / "bin" / "python"
+    py_bin = str(venv_py) if venv_py.is_file() else sys.executable
+    cmd = [py_bin, "-m", "pytest", "--collect-only", "-q"]
+    if repo_name != "spanskikh":
+        cmd.extend(["-m", "not integration"])
+    proc = subprocess.run(
+        cmd,
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    match = re.search(r"(\d+)(?:/\d+)?\s+tests?\s+collected", proc.stdout)
+    if match is None:
+        return None
+    return int(match.group(1))
+
+
+def check_cluster_manifest(
+    projects_root: Path,
+    *,
+    repo_root: Path | None = None,
+) -> list[AuditViolation]:
+    """Verify cluster_manifest.json schema, Z3 proof, fallback, versions, pytest."""
+    violations: list[AuditViolation] = []
+    manifest_file = projects_root / "spanskikh" / "cluster_manifest.json"
+    if not manifest_file.is_file():
+        return [
+            AuditViolation(
+                code=AuditViolationCode.MANIFEST_DRIFT,
+                repo="spanskikh",
+                file="cluster_manifest.json",
+                detail="Missing canonical spanskikh/cluster_manifest.json",
+            )
+        ]
+
+    try:
+        raw_canonical = json.loads(manifest_file.read_text(encoding="utf-8"))
+        manifest = ClusterManifest.model_validate(raw_canonical)
+    except (json.JSONDecodeError, ValidationError, ValueError) as exc:
+        return [
+            AuditViolation(
+                code=AuditViolationCode.MANIFEST_DRIFT,
+                repo="spanskikh",
+                file="cluster_manifest.json",
+                detail=f"Invalid cluster_manifest.json schema: {exc}",
+            )
+        ]
+
+    z3_verdict = verify_manifest_z3(manifest)
+    if not z3_verdict.passed:
+        for reason in z3_verdict.violations:
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.MANIFEST_DRIFT,
+                    repo="spanskikh",
+                    file="cluster_manifest.json",
+                    detail=f"Z3 invariant failed: {reason}",
+                )
+            )
+
+    fallback_file = (
+        repo_root / "src" / "sandbox_init" / "_fallback_manifest.json"
+        if repo_root is not None
+        else get_fallback_manifest_path()
+    )
+    if not fallback_file.is_file():
+        violations.append(
+            AuditViolation(
+                code=AuditViolationCode.MANIFEST_DRIFT,
+                repo="sandbox-init",
+                file="src/sandbox_init/_fallback_manifest.json",
+                detail="Missing packaged _fallback_manifest.json",
+            )
+        )
+    else:
+        try:
+            raw_fallback = json.loads(fallback_file.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.MANIFEST_DRIFT,
+                    repo="sandbox-init",
+                    file="src/sandbox_init/_fallback_manifest.json",
+                    detail=f"Invalid fallback manifest JSON: {exc}",
+                )
+            )
+        else:
+            if raw_fallback != raw_canonical:
+                violations.append(
+                    AuditViolation(
+                        code=AuditViolationCode.MANIFEST_DRIFT,
+                        repo="sandbox-init",
+                        file="src/sandbox_init/_fallback_manifest.json",
+                        detail="Fallback manifest differs from canonical manifest",
+                    )
+                )
+
+    for rname in sorted(manifest.repos):
+        entry = manifest.repos[rname]
+        rdir = projects_root / rname
+        if not rdir.is_dir():
+            continue
+        pyproj = rdir / "pyproject.toml"
+        if pyproj.is_file():
+            meta = tomllib.loads(pyproj.read_text(encoding="utf-8"))
+            actual_ver = str(meta.get("project", {}).get("version", ""))
+            if actual_ver != entry.version:
+                violations.append(
+                    AuditViolation(
+                        code=AuditViolationCode.MANIFEST_DRIFT,
+                        repo=rname,
+                        file="pyproject.toml",
+                        detail=(
+                            f"Version {actual_ver!r} != manifest {entry.version!r}"
+                        ),
+                    )
+                )
+        if (rdir / "tests").is_dir():
+            collected = _collect_repo_offline_pytest_count(rdir, rname)
+            if collected is None:
+                violations.append(
+                    AuditViolation(
+                        code=AuditViolationCode.MANIFEST_DRIFT,
+                        repo=rname,
+                        file="tests",
+                        detail="Pytest collection failed during manifest check",
+                    )
+                )
+            elif collected < entry.offline_test_count:
+                violations.append(
+                    AuditViolation(
+                        code=AuditViolationCode.MANIFEST_DRIFT,
+                        repo=rname,
+                        file="tests",
+                        detail=(
+                            f"Pytest collected {collected} < "
+                            f"manifest baseline {entry.offline_test_count}"
+                        ),
+                    )
+                )
+
+    return violations
+
+
 def run_release_audit(
     *,
     projects_root: Path | None = None,
@@ -1045,6 +1204,7 @@ def run_release_audit(
     require_symlinks: bool = False,
     check_compliance_doc: bool = False,
     check_goals: bool = False,
+    check_manifest: bool = False,
 ) -> ReleaseAuditReport:
     """Execute pre-release hygiene, CAPA-007..018, SDLC, and goal audits."""
     base_repo = (DEFAULT_REPO_ROOT if repo_root is None else repo_root).resolve()
@@ -1100,6 +1260,10 @@ def run_release_audit(
         violations.extend(check_compliance_pack_doc(resolved_projects))
     if check_goals:
         violations.extend(check_goal_traceability(repo_dirs))
+    if check_manifest:
+        violations.extend(
+            check_cluster_manifest(resolved_projects, repo_root=base_repo)
+        )
 
     checked_logs, log_v = check_phase_logs(resolved_projects, repo_dirs, check_phase_log_specs)
     violations.extend(log_v)
@@ -1215,6 +1379,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Enforce CAPA-018 7-pillar goal traceability & dual-audience demos.",
     )
     parser.add_argument(
+        "--check-manifest",
+        action="store_true",
+        help="Verify cluster_manifest.json schema, Z3 proof, versions & pytest.",
+    )
+    parser.add_argument(
         "--format",
         choices=("json", "summary"),
         default="json",
@@ -1241,6 +1410,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         require_symlinks=bool(args.require_symlinks),
         check_compliance_doc=bool(args.check_compliance_doc),
         check_goals=bool(args.check_goals),
+        check_manifest=bool(args.check_manifest),
     )
 
     if args.format == "summary":

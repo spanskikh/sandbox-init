@@ -5,7 +5,7 @@ import asyncio
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from mcp.client.session import ClientSession
 from mcp.client.stdio import stdio_client
@@ -16,6 +16,7 @@ from sandbox_init.contracts import (
     NodeAllocation,
     NodeMemorySnapshot,
 )
+from sandbox_init.manifest import load_cluster_manifest
 from sandbox_init.orchestrator import (
     DEFAULT_REPO_ROOT,
     HopRepo,
@@ -36,15 +37,10 @@ UatScenarioId = Literal[
 ]
 ProductGuideStatus = Literal["verified", "skipped_missing", "failed"]
 
-ALL_UAT_SCENARIOS: tuple[UatScenarioId, ...] = (
-    "UAT-1",
-    "UAT-2",
-    "UAT-3",
-    "UAT-4",
-    "UAT-5",
-    "UAT-6",
-    "UAT-7",
-    "UAT-8",
+_CLUSTER_MANIFEST = load_cluster_manifest()
+ALL_UAT_SCENARIOS: tuple[UatScenarioId, ...] = cast(
+    tuple[UatScenarioId, ...],
+    _CLUSTER_MANIFEST.uat_scenarios,
 )
 
 REQUIRED_GUIDE_SECTIONS: tuple[str, ...] = (
@@ -57,36 +53,7 @@ REQUIRED_GUIDE_SECTIONS: tuple[str, ...] = (
     "## 4. Unified Multi-Agent Supervisor Workflow",
 )
 
-REQUIRED_GUIDE_TOOLS: tuple[str, ...] = (
-    "check_cluster_allocation",
-    "check_cluster_plan",
-    "synthesize_valid_allocation",
-    "record_node_memory_telemetry",
-    "audit_policy_ruleset",
-    "synthesize_verified_policy",
-    "abstract_verify_cbom_pqc_readiness",
-    "hybrid_search_ssot",
-    "generate_verified_cv_claims",
-    "audit_cv_proposal",
-    "audit_hostel_checkin",
-    "ingest_operator_checkin_note",
-    "mark_bed_cleaned",
-    "reconcile_inbound",
-    "verify_slotting",
-    "classify_customs",
-    "plan_delivery_route",
-    "apply_order_webhook",
-    "query_audit_trail",
-    "run_order_pipeline",
-    "logistics_verify_warehouse_flow",
-    "logistics_verify_expedition_manifest",
-    "logistics_verify_scm_plan",
-    "telemetry_get_cell_topology",
-    "telemetry_verify_cell_state",
-    "telemetry_verify_gate_occupancy",
-    "telemetry_query_bitemporal_state",
-    "telemetry_run_chaos_simulation",
-)
+REQUIRED_GUIDE_TOOLS: tuple[str, ...] = _CLUSTER_MANIFEST.all_mcp_tools()
 
 
 class UatScenarioResult(BaseModel):
@@ -781,21 +748,28 @@ async def _run_uat_5_unified_enterprise_workflow(
         scratch_dir=scratch_dir / "uat5_golden",
     )
 
+    manifest = load_cluster_manifest()
+    expected_hops = len(manifest.product_repos())
     invariants: list[str] = []
     if (
         chain_report.overall_status == "SAT"
-        and chain_report.completed_hops == 6
+        and chain_report.completed_hops == expected_hops
         and not chain_report.short_circuited
     ):
         invariants.append("six_hop_fastmcp_stdio_supervisor_chain_sat")
-    if chain_report.total_tools_discovered == 28 and chain_report.disjoint_tool_namespace:
+    if (
+        chain_report.total_tools_discovered == manifest.total_disjoint_tools
+        and chain_report.disjoint_tool_namespace
+    ):
         invariants.append("twenty_eight_tool_fastmcp_namespace_disjoint")
     if all(
         h.trace_id == chain_report.trace_id and h.parent_span_id == chain_report.root_span_id
         for h in chain_report.hops
     ):
         invariants.append("w3c_openinference_trace_id_correlated_6_hops")
-    if golden_report.passed and golden_report.scenarios_verified == 7:
+    if golden_report.passed and golden_report.scenarios_verified == len(
+        manifest.golden_scenarios
+    ):
         invariants.append("seven_scenario_golden_trace_replay_verified")
 
     passed = len(invariants) == 4

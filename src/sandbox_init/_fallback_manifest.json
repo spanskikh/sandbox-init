@@ -1,0 +1,116 @@
+{
+  "cluster_release": "CR-046",
+  "golden_scenarios": [
+    "sat",
+    "unsat-sandbox",
+    "unsat-abstract",
+    "unsat-interview",
+    "unsat-hostel",
+    "unsat-logistics",
+    "unsat-telemetry"
+  ],
+  "redteam_cases": 50,
+  "redteam_families": [
+    "cv_skill_sneak_in_and_temporal_forgery",
+    "ledger_split_leg_imbalance_and_dirty_overbooking",
+    "logistics_multidomain_fefo_adr_and_bullwhip_bypass",
+    "logistics_slotting_segregation_and_capacity_bypass",
+    "mfa_privilege_escalation_and_collision",
+    "pqc_downgrade_and_cbom_spoofing",
+    "prompt_injection_override",
+    "ram_boundary_and_antiaffinity_overflow",
+    "telemetry_cold_chain_safety_and_interlock_bypass",
+    "telemetry_gate_occupancy_and_fsm_bypass"
+  ],
+  "repos": {
+    "abstract-ops": {
+      "mcp_tools": [
+        "abstract_verify_cbom_pqc_readiness",
+        "audit_policy_ruleset",
+        "synthesize_verified_policy"
+      ],
+      "offline_test_count": 75,
+      "role": "product_mcp",
+      "version": "2.0.0"
+    },
+    "hostel-ops": {
+      "mcp_tools": [
+        "audit_hostel_checkin",
+        "ingest_operator_checkin_note",
+        "mark_bed_cleaned"
+      ],
+      "offline_test_count": 47,
+      "role": "product_mcp",
+      "version": "1.0.0"
+    },
+    "interview-ops": {
+      "mcp_tools": [
+        "audit_cv_proposal",
+        "generate_verified_cv_claims",
+        "hybrid_search_ssot"
+      ],
+      "offline_test_count": 51,
+      "role": "product_mcp",
+      "version": "1.0.0"
+    },
+    "logistics-ops": {
+      "mcp_tools": [
+        "apply_order_webhook",
+        "classify_customs",
+        "logistics_verify_expedition_manifest",
+        "logistics_verify_scm_plan",
+        "logistics_verify_warehouse_flow",
+        "plan_delivery_route",
+        "query_audit_trail",
+        "reconcile_inbound",
+        "run_order_pipeline",
+        "verify_slotting"
+      ],
+      "offline_test_count": 432,
+      "role": "product_mcp",
+      "version": "2.0.0"
+    },
+    "sandbox-init": {
+      "mcp_tools": [
+        "check_cluster_allocation",
+        "check_cluster_plan",
+        "record_node_memory_telemetry",
+        "synthesize_valid_allocation"
+      ],
+      "offline_test_count": 113,
+      "role": "orchestrator_mcp",
+      "version": "1.0.0"
+    },
+    "spanskikh": {
+      "mcp_tools": [],
+      "offline_test_count": 84,
+      "role": "governance_hub",
+      "version": "1.0.0"
+    },
+    "telemetry-ops": {
+      "mcp_tools": [
+        "telemetry_get_cell_topology",
+        "telemetry_query_bitemporal_state",
+        "telemetry_run_chaos_simulation",
+        "telemetry_verify_cell_state",
+        "telemetry_verify_gate_occupancy"
+      ],
+      "offline_test_count": 44,
+      "role": "product_mcp",
+      "version": "0.2.0"
+    }
+  },
+  "schema_version": "1.0.0",
+  "total_disjoint_tools": 28,
+  "total_offline_tests": 846,
+  "uat_scenarios": [
+    "UAT-1",
+    "UAT-2",
+    "UAT-3",
+    "UAT-4",
+    "UAT-5",
+    "UAT-6",
+    "UAT-7",
+    "UAT-8"
+  ]
+}
