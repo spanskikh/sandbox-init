@@ -26,6 +26,7 @@ ALL_CLUSTER_REPOS: tuple[str, ...] = (
 )
 DEFAULT_REPO_VERSION_OVERRIDES: dict[str, str] = {
     "abstract-ops": "2.0.0",
+    "logistics-ops": "2.0.0",
     "telemetry-ops": "0.2.0",
 }
 SKIP_DIRS: frozenset[str] = frozenset(

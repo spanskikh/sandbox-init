@@ -32,7 +32,7 @@ from sandbox_init.trace import build_root_trace_context
 from sandbox_init.verifier import verify_cluster_plan
 
 UatScenarioId = Literal[
-    "UAT-1", "UAT-2", "UAT-3", "UAT-4", "UAT-5", "UAT-6", "UAT-7"
+    "UAT-1", "UAT-2", "UAT-3", "UAT-4", "UAT-5", "UAT-6", "UAT-7", "UAT-8"
 ]
 ProductGuideStatus = Literal["verified", "skipped_missing", "failed"]
 
@@ -44,6 +44,7 @@ ALL_UAT_SCENARIOS: tuple[UatScenarioId, ...] = (
     "UAT-5",
     "UAT-6",
     "UAT-7",
+    "UAT-8",
 )
 
 REQUIRED_GUIDE_SECTIONS: tuple[str, ...] = (
@@ -77,6 +78,9 @@ REQUIRED_GUIDE_TOOLS: tuple[str, ...] = (
     "apply_order_webhook",
     "query_audit_trail",
     "run_order_pipeline",
+    "logistics_verify_warehouse_flow",
+    "logistics_verify_expedition_manifest",
+    "logistics_verify_scm_plan",
     "telemetry_get_cell_topology",
     "telemetry_verify_cell_state",
     "telemetry_verify_gate_occupancy",
@@ -784,8 +788,8 @@ async def _run_uat_5_unified_enterprise_workflow(
         and not chain_report.short_circuited
     ):
         invariants.append("six_hop_fastmcp_stdio_supervisor_chain_sat")
-    if chain_report.total_tools_discovered == 25 and chain_report.disjoint_tool_namespace:
-        invariants.append("twenty_five_tool_fastmcp_namespace_disjoint")
+    if chain_report.total_tools_discovered == 28 and chain_report.disjoint_tool_namespace:
+        invariants.append("twenty_eight_tool_fastmcp_namespace_disjoint")
     if all(
         h.trace_id == chain_report.trace_id and h.parent_span_id == chain_report.root_span_id
         for h in chain_report.hops
@@ -971,7 +975,7 @@ async def _run_uat_6_logistics_and_sbom(
             {
                 "name": "logistics-ops",
                 "version": "1.0.0",
-                "purl": "pkg:pypi/logistics-ops@1.0.0",
+                "purl": "pkg:pypi/logistics-ops@2.0.0",
                 "externalReferences": [{"type": "vcs", "url": pep610_url}],
             },
             {
@@ -1330,6 +1334,232 @@ async def _run_uat_7_telemetry_cold_chain(
     )
 
 
+
+
+async def _run_uat_8_logistics_multidomain_v2(
+    *,
+    suite_id: str,
+    projects_root: Path,
+    scratch_dir: Path,
+    deterministic_trace: bool,
+) -> UatScenarioResult:
+    ctx = build_root_trace_context(
+        f"uat:{suite_id}:UAT-8",
+        deterministic=deterministic_trace,
+    )
+    wh_sat = await _call_worker_tool(
+        "logistics-ops",
+        "logistics_verify_warehouse_flow",
+        {
+            "flow": {
+                "facility_id": "FAC-UAT-01",
+                "bins": [
+                    {
+                        "bin_id": "BIN-C1",
+                        "zone_temp_mc": 4000,
+                        "bounds": {"max_mass_mg": 500000000, "max_vol_ml": 1000000},
+                    }
+                ],
+                "lots": [
+                    {
+                        "lot_id": "LOT-1",
+                        "sku_id": "SKU-1",
+                        "bin_id": "BIN-C1",
+                        "available_qty": 10,
+                        "unit_mass_mg": 1000000,
+                        "unit_vol_ml": 1000,
+                        "expiry_ts": 1797000000,
+                        "dwell_sec": 600,
+                        "cold_band": {
+                            "zone": "chilled",
+                            "min_temp_mc": 2000,
+                            "max_temp_mc": 6000,
+                            "max_dwell_sec": 7200,
+                        },
+                    }
+                ],
+                "picks": [
+                    {
+                        "pick_id": "PICK-1",
+                        "lot_id": "LOT-1",
+                        "sku_id": "SKU-1",
+                        "pick_qty": 2,
+                    }
+                ],
+            }
+        },
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+    exp_sat = await _call_worker_tool(
+        "logistics-ops",
+        "logistics_verify_expedition_manifest",
+        {
+            "manifest": {
+                "route_id": "RTE-UAT-01",
+                "depart_ts": 1797100000,
+                "cutoff_ts": 1797103600,
+                "vehicle": {
+                    "vehicle_id": "VAN-UAT-01",
+                    "max_payload_mg": 1200000000,
+                    "max_front_axle_mg": 600000000,
+                    "max_rear_axle_mg": 800000000,
+                    "compartment_count": 2,
+                },
+                "stops": [
+                    {
+                        "stop_id": "S-1",
+                        "sequence": 1,
+                        "eta_ts": 1797105000,
+                        "window_start_ts": 1797104000,
+                        "window_end_ts": 1797108000,
+                        "delivered_units": 1,
+                        "pickup_units": 0,
+                    }
+                ],
+                "units": [
+                    {
+                        "sscc": "340123450000000017",
+                        "compartment_index": 0,
+                        "axle_position": "front",
+                        "gross_mass_mg": 200000000,
+                        "temp_zone": "chilled",
+                        "adr_class": "NONE",
+                        "is_food_grade": True,
+                    }
+                ],
+                "terminal_units": 0,
+            }
+        },
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+    scm_sat = await _call_worker_tool(
+        "logistics-ops",
+        "logistics_verify_scm_plan",
+        {
+            "plan": {
+                "plan_id": "PLAN-UAT-01",
+                "echelons": [
+                    {
+                        "echelon_id": "HUB-1",
+                        "sku_id": "SKU-1",
+                        "on_hand_units": 80,
+                        "in_transit_units": 40,
+                        "backorder_units": 10,
+                        "safety_stock_units": 120,
+                        "reorder_point_units": 130,
+                        "max_stock_units": 300,
+                        "forecast_demand_units": 90,
+                        "bullwhip_damping_cap_units": 30,
+                        "min_supplier_otif_bps": 9500,
+                    }
+                ],
+                "suppliers": [
+                    {
+                        "supplier_id": "SUP-1",
+                        "otif_bps": 9850,
+                        "lead_time_hours": 12,
+                        "max_sla_lead_time_hours": 24,
+                    }
+                ],
+                "orders": [
+                    {
+                        "order_id": "PO-UAT-1",
+                        "echelon_id": "HUB-1",
+                        "sku_id": "SKU-1",
+                        "supplier_id": "SUP-1",
+                        "order_qty_units": 100,
+                    }
+                ],
+            }
+        },
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+    scm_unsat = await _call_worker_tool(
+        "logistics-ops",
+        "logistics_verify_scm_plan",
+        {
+            "plan": {
+                "plan_id": "PLAN-UAT-BAD",
+                "echelons": [
+                    {
+                        "echelon_id": "HUB-1",
+                        "sku_id": "SKU-1",
+                        "on_hand_units": 80,
+                        "in_transit_units": 40,
+                        "backorder_units": 10,
+                        "safety_stock_units": 120,
+                        "reorder_point_units": 130,
+                        "max_stock_units": 500,
+                        "forecast_demand_units": 90,
+                        "bullwhip_damping_cap_units": 10,
+                        "min_supplier_otif_bps": 9500,
+                    }
+                ],
+                "suppliers": [
+                    {
+                        "supplier_id": "SUP-1",
+                        "otif_bps": 9850,
+                        "lead_time_hours": 12,
+                        "max_sla_lead_time_hours": 24,
+                    }
+                ],
+                "orders": [
+                    {
+                        "order_id": "PO-UAT-BAD",
+                        "echelon_id": "HUB-1",
+                        "sku_id": "SKU-1",
+                        "supplier_id": "SUP-1",
+                        "order_qty_units": 200,
+                    }
+                ],
+            }
+        },
+        projects_root=projects_root,
+        scratch_dir=scratch_dir,
+        trace_id=ctx.trace_id,
+        span_id=ctx.span_id,
+    )
+
+    invariants: list[str] = []
+    if wh_sat.get("passed") is True and wh_sat.get("verdict") == "SAT":
+        invariants.append("warehouse_domain_fefo_and_cold_band_verified")
+    if exp_sat.get("passed") is True and exp_sat.get("verdict") == "SAT":
+        invariants.append("expedition_domain_axle_and_sscc_verified")
+    if (
+        scm_sat.get("passed") is True
+        and scm_unsat.get("passed") is False
+        and any("LOG-SCM-02:BULLWHIP_CAP" in c for c in scm_unsat.get("unsat_core", []))
+    ):
+        invariants.append("scm_domain_safety_stock_and_bullwhip_gate_verified")
+
+    passed = len(invariants) == 3
+    return UatScenarioResult(
+        uat_id="UAT-8",
+        title="Multi-Domain Logistics v2.0.0 (Warehouse, Expedition & SCM) Z3 Verification",
+        product_guide_section="Section 3.5 (logistics-ops)",
+        stakeholder_role="Supply-Chain Architect & Warehouse/Expedition Operations Lead",
+        target_repos=["logistics-ops"],
+        trace_id=ctx.trace_id,
+        passed=passed,
+        invariants_verified=invariants,
+        metrics={
+            "warehouse_verdict": wh_sat.get("verdict"),
+            "expedition_verdict": exp_sat.get("verdict"),
+            "scm_sat_verdict": scm_sat.get("verdict"),
+            "scm_unsat_verdict": scm_unsat.get("verdict"),
+        },
+    )
+
+
 def verify_product_guide_traceability(
     product_guide_path: Path,
     results: Sequence[UatScenarioResult],
@@ -1423,8 +1653,15 @@ async def run_business_uat_suite(
                         scratch_dir=work_dir,
                         deterministic_trace=deterministic_trace,
                     )
-                else:
+                elif uat_id == "UAT-7":
                     res = await _run_uat_7_telemetry_cold_chain(
+                        suite_id=suite_id,
+                        projects_root=resolved_projects,
+                        scratch_dir=work_dir,
+                        deterministic_trace=deterministic_trace,
+                    )
+                else:
+                    res = await _run_uat_8_logistics_multidomain_v2(
                         suite_id=suite_id,
                         projects_root=resolved_projects,
                         scratch_dir=work_dir,

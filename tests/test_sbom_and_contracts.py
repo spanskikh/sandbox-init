@@ -93,6 +93,9 @@ CLUSTER_CONTRACTS: tuple[ServiceContract, ...] = (
             "apply_order_webhook",
             "query_audit_trail",
             "run_order_pipeline",
+            "logistics_verify_warehouse_flow",
+            "logistics_verify_expedition_manifest",
+            "logistics_verify_scm_plan",
         ),
     ),
     ServiceContract(
@@ -188,7 +191,7 @@ def test_cross_cluster_z3_budget_and_namespace_disjointness() -> None:
     assert _verify_cluster_budget_z3(overloaded_rhino) == z3.unsat
 
     all_tools = [tool for svc in CLUSTER_CONTRACTS for tool in svc.tools]
-    assert len(all_tools) == len(set(all_tools)) == 25
+    assert len(all_tools) == len(set(all_tools)) == 28
 
     for svc in CLUSTER_CONTRACTS:
         candidate = REPO_ROOT.parent / svc.name
@@ -197,7 +200,7 @@ def test_cross_cluster_z3_budget_and_namespace_disjointness() -> None:
         meta = tomllib.loads((candidate / "pyproject.toml").read_text(encoding="utf-8"))
         if svc.name == "telemetry-ops":
             allowed_versions = {"0.1.0", "0.2.0", "1.0.0"}
-        elif svc.name == "abstract-ops":
+        elif svc.name in {"abstract-ops", "logistics-ops"}:
             allowed_versions = {"1.0.0", "2.0.0"}
         else:
             allowed_versions = {"0.10.0", "0.10.1", "0.10.2", "1.0.0"}

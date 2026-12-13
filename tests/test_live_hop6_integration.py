@@ -182,7 +182,7 @@ async def test_live_hop6_mosquitto_grpc_z3_roundtrip(tmp_path: Path) -> None:
     )
     assert report.overall_status == "SAT"
     assert report.completed_hops == 6
-    assert report.total_tools_discovered == 25
+    assert report.total_tools_discovered == 28
     assert "abstract_verify_cbom_pqc_readiness" in report.hops[1].discovered_tools
     assert "telemetry_verify_gate_occupancy" in report.hops[-1].discovered_tools
 

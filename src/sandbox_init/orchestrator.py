@@ -564,6 +564,39 @@ _FALLBACK_WORKER_SHIM = textwrap.dedent(
                 "final_state": "LINEHAUL_IN_TRANSIT",
             }
 
+        @mcp.tool()
+        def logistics_verify_warehouse_flow(
+            flow: dict[str, Any],
+        ) -> dict[str, Any]:
+            return {
+                "domain": "warehouse",
+                "verdict": "SAT",
+                "passed": True,
+                "unsat_core": [],
+            }
+
+        @mcp.tool()
+        def logistics_verify_expedition_manifest(
+            manifest: dict[str, Any],
+        ) -> dict[str, Any]:
+            return {
+                "domain": "expedition",
+                "verdict": "SAT",
+                "passed": True,
+                "unsat_core": [],
+            }
+
+        @mcp.tool()
+        def logistics_verify_scm_plan(
+            plan: dict[str, Any],
+        ) -> dict[str, Any]:
+            return {
+                "domain": "scm",
+                "verdict": "SAT",
+                "passed": True,
+                "unsat_core": [],
+            }
+
     elif repo == "telemetry-ops":
         import random as _rand
 
@@ -1535,13 +1568,13 @@ def _build_canonical_expected_bundle() -> GoldenTraceBundle:
     expected_specs: tuple[
         tuple[ScenarioName, Literal["SAT", "UNSAT"], bool, int, int], ...
     ] = (
-        ("sat", "SAT", False, 6, 25),
+        ("sat", "SAT", False, 6, 28),
         ("unsat-sandbox", "UNSAT", True, 1, 4),
         ("unsat-abstract", "UNSAT", True, 2, 7),
         ("unsat-interview", "UNSAT", True, 3, 10),
         ("unsat-hostel", "UNSAT", True, 4, 13),
-        ("unsat-logistics", "UNSAT", True, 5, 20),
-        ("unsat-telemetry", "UNSAT", True, 6, 25),
+        ("unsat-logistics", "UNSAT", True, 5, 23),
+        ("unsat-telemetry", "UNSAT", True, 6, 28),
     )
     repo_tools: dict[HopRepo, list[str]] = {
         "sandbox-init": [
@@ -1568,6 +1601,9 @@ def _build_canonical_expected_bundle() -> GoldenTraceBundle:
         "logistics-ops": [
             "apply_order_webhook",
             "classify_customs",
+            "logistics_verify_expedition_manifest",
+            "logistics_verify_scm_plan",
+            "logistics_verify_warehouse_flow",
             "plan_delivery_route",
             "query_audit_trail",
             "reconcile_inbound",

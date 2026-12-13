@@ -30,7 +30,7 @@ async def test_supervisor_chain_end_to_end_sat(tmp_path: Path) -> None:
     assert report.overall_status == "SAT"
     assert report.short_circuited is False
     assert report.completed_hops == 6
-    assert report.total_tools_discovered == 25
+    assert report.total_tools_discovered == 28
     assert report.disjoint_tool_namespace is True
     assert "abstract_verify_cbom_pqc_readiness" in report.hops[1].discovered_tools
     assert "telemetry_verify_gate_occupancy" in report.hops[-1].discovered_tools
@@ -64,8 +64,8 @@ async def test_supervisor_chain_end_to_end_sat(tmp_path: Path) -> None:
         ("abstract-ops", 2, 7),
         ("interview-ops", 3, 10),
         ("hostel-ops", 4, 13),
-        ("logistics-ops", 5, 20),
-        ("telemetry-ops", 6, 25),
+        ("logistics-ops", 5, 23),
+        ("telemetry-ops", 6, 28),
     ],
 )
 async def test_supervisor_chain_short_circuits_on_each_unsat_hop(
@@ -109,7 +109,7 @@ async def test_supervisor_chain_no_short_circuit_collects_all_verdicts(
     assert report.overall_status == "UNSAT"
     assert report.short_circuited is False
     assert report.completed_hops == 6
-    assert report.total_tools_discovered == 25
+    assert report.total_tools_discovered == 28
     assert [h.status for h in report.hops] == [
         "SAT",
         "UNSAT",
@@ -135,7 +135,7 @@ async def test_supervisor_chain_fallback_when_siblings_missing(
     )
     assert report.overall_status == "SAT"
     assert report.completed_hops == 6
-    assert report.total_tools_discovered == 25
+    assert report.total_tools_discovered == 28
     assert report.disjoint_tool_namespace is True
     assert "abstract_verify_cbom_pqc_readiness" in report.hops[1].discovered_tools
     assert "telemetry_verify_gate_occupancy" in report.hops[-1].discovered_tools
@@ -148,7 +148,7 @@ def test_orchestrator_cli_and_runner_script_dry_run(
     assert rc_summary == 0
     out_summary = capsys.readouterr().out.strip().splitlines()
     assert len(out_summary) == 1
-    assert "[sat] overall=SAT hops=6/6 tools=25 disjoint=True" in out_summary[0]
+    assert "[sat] overall=SAT hops=6/6 tools=28 disjoint=True" in out_summary[0]
 
     rc_json = main(["--scenario", "unsat-sandbox", "--format", "json"])
     assert rc_json == 0

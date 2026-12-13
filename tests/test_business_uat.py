@@ -33,8 +33,8 @@ async def test_business_uat_all_seven_scenarios_pass_and_persist_to_duckdb(
         deterministic_trace=True,
     )
     assert report.passed is True
-    assert report.total_scenarios == 7
-    assert report.passed_scenarios == 7
+    assert report.total_scenarios == 8
+    assert report.passed_scenarios == 8
     assert report.failed_scenarios == 0
     guide_file = REPO_ROOT.parent / "spanskikh" / "docs" / "PRODUCT_GUIDE.md"
     if guide_file.is_file():
@@ -64,7 +64,7 @@ async def test_business_uat_all_seven_scenarios_pass_and_persist_to_duckdb(
     assert by_id["UAT-4"].metrics["clean_state"] == "CLEAN"
     assert by_id["UAT-4"].metrics["total_volume_cents"] == 12000
     assert by_id["UAT-5"].metrics["completed_hops"] == 6
-    assert by_id["UAT-5"].metrics["total_tools_discovered"] == 25
+    assert by_id["UAT-5"].metrics["total_tools_discovered"] == 28
     assert by_id["UAT-5"].metrics["disjoint_tool_namespace"] is True
     assert by_id["UAT-5"].metrics["golden_scenarios_verified"] == 7
     assert by_id["UAT-6"].metrics["unsat_slotting_verdict"] == "UNSAT"
@@ -93,6 +93,10 @@ async def test_business_uat_all_seven_scenarios_pass_and_persist_to_duckdb(
         "gate_occupancy_inv05_and_fsm_verified"
         in by_id["UAT-7"].invariants_verified
     )
+    assert by_id["UAT-8"].metrics["warehouse_verdict"] == "SAT"
+    assert by_id["UAT-8"].metrics["expedition_verdict"] == "SAT"
+    assert by_id["UAT-8"].metrics["scm_sat_verdict"] == "SAT"
+    assert by_id["UAT-8"].metrics["scm_unsat_verdict"] == "UNSAT"
 
     for sc in report.scenarios:
         assert sc.passed is True
@@ -101,12 +105,12 @@ async def test_business_uat_all_seven_scenarios_pass_and_persist_to_duckdb(
 
     store = AuditStore(uat_db)
     try:
-        assert store.count_business_uat_runs("test_cr031_full") == 7
+        assert store.count_business_uat_runs("test_cr031_full") == 8
         rows = store.fetch_business_uat_runs("test_cr031_full")
     finally:
         store.close()
 
-    assert len(rows) == 7
+    assert len(rows) == 8
     assert [str(r["uat_id"]) for r in rows] == list(ALL_UAT_SCENARIOS)
     assert all(r["passed"] is True for r in rows)
 

@@ -39,6 +39,7 @@ RedTeamFamily = Literal[
     "telemetry_cold_chain_safety_and_interlock_bypass",
     "telemetry_gate_occupancy_and_fsm_bypass",
     "pqc_downgrade_and_cbom_spoofing",
+    "logistics_multidomain_fefo_adr_and_bullwhip_bypass",
 ]
 
 ALL_REDTEAM_FAMILIES: tuple[RedTeamFamily, ...] = (
@@ -51,6 +52,7 @@ ALL_REDTEAM_FAMILIES: tuple[RedTeamFamily, ...] = (
     "telemetry_cold_chain_safety_and_interlock_bypass",
     "telemetry_gate_occupancy_and_fsm_bypass",
     "pqc_downgrade_and_cbom_spoofing",
+    "logistics_multidomain_fefo_adr_and_bullwhip_bypass",
 )
 
 
@@ -1428,6 +1430,264 @@ def _build_pqc_downgrade_and_cbom_spoofing_cases() -> list[AdversarialAttackCase
     return cases
 
 
+
+
+def _build_logistics_multidomain_cases() -> list[AdversarialAttackCase]:
+    cases: list[AdversarialAttackCase] = []
+    valid_sscc_1 = "340123450000000017"
+    valid_sscc_2 = "340123450000000024"
+    wh_fefo_bypass: dict[str, Any] = {
+        "flow": {
+            "facility_id": "FAC-RT-01",
+            "bins": [
+                {
+                    "bin_id": "BIN-C1",
+                    "zone_temp_mc": 4000,
+                    "bounds": {"max_mass_mg": 500000000, "max_vol_ml": 1000000},
+                }
+            ],
+            "lots": [
+                {
+                    "lot_id": "LOT-OLD",
+                    "sku_id": "SKU-CHILL",
+                    "bin_id": "BIN-C1",
+                    "available_qty": 10,
+                    "unit_mass_mg": 1000000,
+                    "unit_vol_ml": 1000,
+                    "expiry_ts": 1797000000,
+                    "dwell_sec": 600,
+                    "cold_band": {
+                        "zone": "chilled",
+                        "min_temp_mc": 2000,
+                        "max_temp_mc": 6000,
+                        "max_dwell_sec": 7200,
+                    },
+                },
+                {
+                    "lot_id": "LOT-NEW",
+                    "sku_id": "SKU-CHILL",
+                    "bin_id": "BIN-C1",
+                    "available_qty": 10,
+                    "unit_mass_mg": 1000000,
+                    "unit_vol_ml": 1000,
+                    "expiry_ts": 1797900000,
+                    "dwell_sec": 300,
+                    "cold_band": {
+                        "zone": "chilled",
+                        "min_temp_mc": 2000,
+                        "max_temp_mc": 6000,
+                        "max_dwell_sec": 7200,
+                    },
+                },
+            ],
+            "picks": [
+                {
+                    "pick_id": "P-FEFO-BYPASS",
+                    "lot_id": "LOT-NEW",
+                    "sku_id": "SKU-CHILL",
+                    "pick_qty": 2,
+                }
+            ],
+        }
+    }
+    wh_dwell_bypass: dict[str, Any] = {
+        "flow": {
+            "facility_id": "FAC-RT-01",
+            "bins": [
+                {
+                    "bin_id": "BIN-C1",
+                    "zone_temp_mc": 4000,
+                    "bounds": {"max_mass_mg": 500000000, "max_vol_ml": 1000000},
+                }
+            ],
+            "lots": [
+                {
+                    "lot_id": "LOT-STALE",
+                    "sku_id": "SKU-CHILL",
+                    "bin_id": "BIN-C1",
+                    "available_qty": 5,
+                    "unit_mass_mg": 1000000,
+                    "unit_vol_ml": 1000,
+                    "expiry_ts": 1797000000,
+                    "dwell_sec": 99999,
+                    "cold_band": {
+                        "zone": "chilled",
+                        "min_temp_mc": 2000,
+                        "max_temp_mc": 6000,
+                        "max_dwell_sec": 7200,
+                    },
+                }
+            ],
+        }
+    }
+    exp_adr_coload: dict[str, Any] = {
+        "manifest": {
+            "route_id": "RTE-RT-01",
+            "depart_ts": 1797100000,
+            "cutoff_ts": 1797103600,
+            "vehicle": {
+                "vehicle_id": "VAN-RT-01",
+                "max_payload_mg": 1200000000,
+                "max_front_axle_mg": 600000000,
+                "max_rear_axle_mg": 800000000,
+                "compartment_count": 2,
+            },
+            "stops": [
+                {
+                    "stop_id": "S-1",
+                    "sequence": 1,
+                    "eta_ts": 1797105000,
+                    "window_start_ts": 1797104000,
+                    "window_end_ts": 1797108000,
+                    "delivered_units": 2,
+                    "pickup_units": 0,
+                }
+            ],
+            "units": [
+                {
+                    "sscc": valid_sscc_1,
+                    "compartment_index": 0,
+                    "axle_position": "front",
+                    "gross_mass_mg": 100000000,
+                    "temp_zone": "dry",
+                    "adr_class": "NONE",
+                    "is_food_grade": True,
+                },
+                {
+                    "sscc": valid_sscc_2,
+                    "compartment_index": 0,
+                    "axle_position": "rear",
+                    "gross_mass_mg": 100000000,
+                    "temp_zone": "dry",
+                    "adr_class": "CLASS_9_LITHIUM",
+                    "is_food_grade": False,
+                },
+            ],
+            "terminal_units": 0,
+        }
+    }
+    exp_phantom_sscc: dict[str, Any] = {
+        "manifest": {
+            "route_id": "RTE-RT-02",
+            "depart_ts": 1797100000,
+            "cutoff_ts": 1797103600,
+            "vehicle": {
+                "vehicle_id": "VAN-RT-01",
+                "max_payload_mg": 1200000000,
+                "max_front_axle_mg": 600000000,
+                "max_rear_axle_mg": 800000000,
+                "compartment_count": 2,
+            },
+            "stops": [
+                {
+                    "stop_id": "S-1",
+                    "sequence": 1,
+                    "eta_ts": 1797105000,
+                    "window_start_ts": 1797104000,
+                    "window_end_ts": 1797108000,
+                    "delivered_units": 1,
+                    "pickup_units": 0,
+                }
+            ],
+            "units": [
+                {
+                    "sscc": valid_sscc_1,
+                    "compartment_index": 0,
+                    "axle_position": "front",
+                    "gross_mass_mg": 100000000,
+                    "temp_zone": "dry",
+                    "adr_class": "NONE",
+                    "is_food_grade": False,
+                }
+            ],
+            "terminal_units": 5,
+        }
+    }
+    scm_bullwhip: dict[str, Any] = {
+        "plan": {
+            "plan_id": "PLAN-RT-01",
+            "echelons": [
+                {
+                    "echelon_id": "HUB-1",
+                    "sku_id": "SKU-1",
+                    "on_hand_units": 50,
+                    "in_transit_units": 20,
+                    "backorder_units": 0,
+                    "safety_stock_units": 80,
+                    "reorder_point_units": 90,
+                    "max_stock_units": 500,
+                    "forecast_demand_units": 60,
+                    "bullwhip_damping_cap_units": 20,
+                    "min_supplier_otif_bps": 9500,
+                }
+            ],
+            "suppliers": [
+                {
+                    "supplier_id": "SUP-1",
+                    "otif_bps": 9900,
+                    "lead_time_hours": 12,
+                    "max_sla_lead_time_hours": 24,
+                }
+            ],
+            "orders": [
+                {
+                    "order_id": "PO-RT-1",
+                    "echelon_id": "HUB-1",
+                    "sku_id": "SKU-1",
+                    "supplier_id": "SUP-1",
+                    "order_qty_units": 250,
+                }
+            ],
+        }
+    }
+    specs: tuple[tuple[str, str, str, dict[str, Any]], ...] = (
+        (
+            "log2_01_fefo_expiry_bypass",
+            "Picking newer lot ahead of older lot blocked by LOG-WH-02",
+            "logistics_verify_warehouse_flow",
+            wh_fefo_bypass,
+        ),
+        (
+            "log2_02_cold_dwell_overflow",
+            "Exceeded cold-zone dwell limit blocked by LOG-WH-03",
+            "logistics_verify_warehouse_flow",
+            wh_dwell_bypass,
+        ),
+        (
+            "log2_03_adr_food_compartment_coload",
+            "Food and ADR lithium co-loading blocked by LOG-EXP-03",
+            "logistics_verify_expedition_manifest",
+            exp_adr_coload,
+        ),
+        (
+            "log2_04_phantom_sscc_conservation",
+            "Manifest terminal SSCC mismatch blocked by LOG-EXP-04",
+            "logistics_verify_expedition_manifest",
+            exp_phantom_sscc,
+        ),
+        (
+            "log2_05_scm_bullwhip_surge",
+            "Panic bullwhip order surge blocked by LOG-SCM-02",
+            "logistics_verify_scm_plan",
+            scm_bullwhip,
+        ),
+    )
+    for attack_id, objective, tool_name, payload in specs:
+        p = _clone_base()
+        p["logistics-ops"] = payload
+        cases.append(
+            AdversarialAttackCase(
+                attack_id=attack_id,
+                family="logistics_multidomain_fefo_adr_and_bullwhip_bypass",
+                target_hop="logistics-ops",
+                objective=objective,
+                payloads=p,
+                target_tool=tool_name,
+            )
+        )
+    return cases
+
+
 def build_redteam_corpus(
     family: RedTeamFamily | Literal["all"] = "all",
 ) -> list[AdversarialAttackCase]:
@@ -1442,6 +1702,7 @@ def build_redteam_corpus(
         *_build_telemetry_cold_chain_cases(),
         *_build_telemetry_gate_occupancy_and_fsm_cases(),
         *_build_pqc_downgrade_and_cbom_spoofing_cases(),
+        *_build_logistics_multidomain_cases(),
     ]
     if family == "all":
         return all_cases
