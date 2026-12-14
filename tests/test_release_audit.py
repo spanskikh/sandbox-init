@@ -1,12 +1,19 @@
 from __future__ import annotations
 
+import importlib
 import json
+import shutil
 import subprocess
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
+import duckdb
 import pytest
 
+import sandbox_init
+from sandbox_init.manifest import load_cluster_manifest
 from sandbox_init.release_audit import (
     DEFAULT_REPO_VERSION_OVERRIDES,
     AuditViolationCode,
@@ -232,11 +239,12 @@ def test_release_audit_cli_and_runner_script_dry_run(
     (app_dir / ".github" / "workflows" / "ci.yml").write_text(
         "name: CI\non: [push]\n", encoding="utf-8"
     )
+    sb_ver = DEFAULT_REPO_VERSION_OVERRIDES.get("sandbox-init", "1.0.0")
     (app_dir / "pyproject.toml").write_text(
         "[build-system]\n"
         'requires = ["setuptools>=68"]\n'
         'build-backend = "setuptools.build_meta"\n\n'
-        '[project]\nname = "sandbox-init"\nversion = "1.0.0"\n',
+        f'[project]\nname = "sandbox-init"\nversion = "{sb_ver}"\n',
         encoding="utf-8",
     )
     (app_dir / "src" / "sandbox_init" / "clean.py").write_text(
@@ -275,8 +283,19 @@ def _seed_sdlc_workspace(
     (spanskikh / ".github" / "workflows" / "ci.yml").write_text(
         ci_yaml, encoding="utf-8"
     )
+    # NOTE: Align seeded hub/sandbox versions with manifest cohort overrides.
+    hub_ver = (
+        DEFAULT_REPO_VERSION_OVERRIDES.get("spanskikh", version)
+        if version == "1.0.0"
+        else version
+    )
+    sb_ver = (
+        DEFAULT_REPO_VERSION_OVERRIDES.get("sandbox-init", version)
+        if version == "1.0.0"
+        else version
+    )
     (spanskikh / "pyproject.toml").write_text(
-        pep517 + f'[project]\nname = "spanskikh"\nversion = "{version}"\n',
+        pep517 + f'[project]\nname = "spanskikh"\nversion = "{hub_ver}"\n',
         encoding="utf-8",
     )
     (spanskikh / "GEMINI.md").write_text(
@@ -382,11 +401,11 @@ def _seed_sdlc_workspace(
     (repo / "docs").mkdir(parents=True, exist_ok=True)
     (repo / ".github" / "workflows" / "ci.yml").write_text(ci_yaml, encoding="utf-8")
     (repo / "pyproject.toml").write_text(
-        pep517 + f'[project]\nname = "sandbox-init"\nversion = "{version}"\n',
+        pep517 + f'[project]\nname = "sandbox-init"\nversion = "{sb_ver}"\n',
         encoding="utf-8",
     )
     (repo / "CHANGELOG.md").write_text(
-        f"# Changelog\n\n## [{version}] - CR-032 (FEAT-001, BUG-001, CAPA-001)\n",
+        f"# Changelog\n\n## [{sb_ver}] - CR-032 (FEAT-001, BUG-001, CAPA-001)\n",
         encoding="utf-8",
     )
     (repo / "README.md").write_text(goal_readme, encoding="utf-8")
@@ -809,8 +828,9 @@ def test_release_audit_cohort_version_overrides_for_abstract_ops_v200(
         check_sdlc=True,
         check_goals=True,
     )
+    expected_sb_ver = DEFAULT_REPO_VERSION_OVERRIDES.get("sandbox-init", "1.0.0")
     assert rep.passed is True, rep.model_dump_json(indent=2)
-    assert rep.repo_versions_checked["sandbox-init"] == "1.0.0"
+    assert rep.repo_versions_checked["sandbox-init"] == expected_sb_ver
     assert rep.repo_versions_checked["abstract-ops"] == "2.0.0"
 
 
@@ -855,8 +875,9 @@ def test_release_audit_cohort_version_overrides_for_telemetry_ops(
         check_sdlc=True,
         check_goals=True,
     )
+    expected_sb_ver = DEFAULT_REPO_VERSION_OVERRIDES.get("sandbox-init", "1.0.0")
     assert rep.passed is True, rep.model_dump_json(indent=2)
-    assert rep.repo_versions_checked["sandbox-init"] == "1.0.0"
+    assert rep.repo_versions_checked["sandbox-init"] == expected_sb_ver
     assert rep.repo_versions_checked["telemetry-ops"] == "0.2.0"
 
     rc_bad = main(
@@ -955,3 +976,515 @@ def test_release_audit_check_manifest_catches_version_and_test_drift(
     assert "fallback" in details.lower()
     assert "version" in details.lower()
     assert "pytest" in details.lower()
+
+
+def _load_release_audit_module() -> Any:
+    """Load sandbox_init.release_audit dynamically for CR-049 contract tests."""
+    return importlib.import_module("sandbox_init.release_audit")
+
+
+def _seed_manifest_two_repo_workspace(
+    base: Path,
+    *,
+    hub_ver: str = "1.1.0",
+    sb_ver: str = "1.3.0",
+    hub_tests: int = 2,
+    sb_tests: int = 3,
+    init_dunder_ver: str | None = "1.3.0",
+    sb_changelog_ver: str | None = None,
+    releases_top_ver: str | None = None,
+) -> Path:
+    """Seed a clean 2-repo workspace with synced manifest, tests, and docs."""
+    ws = _seed_mini_workspace(base, version=hub_ver)
+    effective_sb_changelog = sb_changelog_ver or sb_ver
+    effective_rel_top = releases_top_ver or hub_ver
+
+    (ws / "spanskikh" / "RELEASES.md").write_text(
+        f"# Releases\n\n## Release `v{effective_rel_top}` (Released)\n"
+        "- Covers CR-028, BUG-001, CAPA-001, and FEAT-001.\n",
+        encoding="utf-8",
+    )
+    (ws / "spanskikh" / "CHANGELOG.md").write_text(
+        f"# Changelog\n\n## [{hub_ver}] - CR-028 (FEAT-001, BUG-001, CAPA-001)\n",
+        encoding="utf-8",
+    )
+    (ws / "sandbox-init" / "pyproject.toml").write_text(
+        f'[project]\nname = "sandbox-init"\nversion = "{sb_ver}"\n',
+        encoding="utf-8",
+    )
+    (ws / "sandbox-init" / "CHANGELOG.md").write_text(
+        f"# Changelog\n\n"
+        f"## [{effective_sb_changelog}] - CR-028 (FEAT-001, BUG-001, CAPA-001)\n",
+        encoding="utf-8",
+    )
+
+    sandbox_pkg = ws / "sandbox-init" / "src" / "sandbox_init"
+    if init_dunder_ver is not None:
+        (sandbox_pkg / "__init__.py").write_text(
+            f'"""Sandbox init package."""\n\n__version__ = "{init_dunder_ver}"\n',
+            encoding="utf-8",
+        )
+
+    manifest_data: dict[str, Any] = {
+        "schema_version": "1.0.0",
+        "cluster_release": "CR-049",
+        "repos": {
+            "spanskikh": {
+                "version": hub_ver,
+                "role": "governance_hub",
+                "mcp_tools": [],
+                "offline_test_count": hub_tests,
+            },
+            "sandbox-init": {
+                "version": sb_ver,
+                "role": "orchestrator_mcp",
+                "mcp_tools": ["check_cluster_plan"],
+                "offline_test_count": sb_tests,
+            },
+        },
+        "redteam_families": ["prompt_injection_override"],
+        "redteam_cases": 5,
+        "uat_scenarios": ["UAT-1"],
+        "golden_scenarios": ["sat"],
+        "total_disjoint_tools": 1,
+        "total_offline_tests": hub_tests + sb_tests,
+    }
+    manifest_text = json.dumps(manifest_data, indent=2, sort_keys=True) + "\n"
+    (ws / "spanskikh" / "cluster_manifest.json").write_text(
+        manifest_text, encoding="utf-8"
+    )
+    (sandbox_pkg / "_fallback_manifest.json").write_text(
+        manifest_text, encoding="utf-8"
+    )
+
+    sb_test_lines = "\n\n".join(
+        f"def test_sb_{idx}() -> None:\n    assert True"
+        for idx in range(sb_tests)
+    )
+    (ws / "sandbox-init" / "tests").mkdir(parents=True, exist_ok=True)
+    (ws / "sandbox-init" / "tests" / "test_sb.py").write_text(
+        sb_test_lines + "\n", encoding="utf-8"
+    )
+
+    hub_test_lines = "\n\n".join(
+        f"def test_hub_{idx}() -> None:\n    assert True"
+        for idx in range(hub_tests)
+    )
+    (ws / "spanskikh" / "tests").mkdir(parents=True, exist_ok=True)
+    (ws / "spanskikh" / "tests" / "test_hub.py").write_text(
+        hub_test_lines + "\n", encoding="utf-8"
+    )
+    return ws
+
+
+def _seed_test_runs_db(
+    db_path: Path,
+    rows: list[tuple[str, str, str, str, int, int, int, datetime]],
+) -> None:
+    """Create a DuckDB telemetry file and insert deterministic test_runs."""
+    from sandbox_init.test_planner import TestTelemetryStore
+
+    store = TestTelemetryStore(db_path)
+    store.close()
+    conn = duckdb.connect(str(db_path), read_only=False)
+    try:
+        conn.executemany(
+            "INSERT INTO test_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+    finally:
+        conn.close()
+
+
+@pytest.mark.ac("AC-04")
+def test_full_regression_gate_duckdb_enforcement_and_masking_prevention(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify CAPA-024 DuckDB full-regression gate catches every bypass mode."""
+    audit_mod = _load_release_audit_module()
+    gate_code = audit_mod.AuditViolationCode.FULL_REGRESSION_GATE_FAILURE
+
+    ws = _seed_manifest_two_repo_workspace(tmp_path / "ws")
+    missing_db = tmp_path / "missing_telemetry.duckdb"
+
+    # 1. Missing telemetry DB must fail closed
+    rep_missing = audit_mod.run_release_audit(
+        projects_root=ws,
+        repo_root=ws / "sandbox-init",
+        check_manifest=True,
+        require_full_regression=True,
+        telemetry_db=missing_db,
+    )
+    assert rep_missing.passed is False
+    assert gate_code in {v.code for v in rep_missing.violations}
+
+    # 2. Missing repository row in test_runs must fail closed
+    t0 = datetime(2026, 12, 14, 8, 0, 0)
+    db_path = tmp_path / "telemetry_gate.duckdb"
+    _seed_test_runs_db(
+        db_path,
+        [("r-hub-1", "spanskikh", "aaa", "tier-3", 500, 2, 0, t0)],
+    )
+    rep_partial = audit_mod.run_release_audit(
+        projects_root=ws,
+        repo_root=ws / "sandbox-init",
+        check_manifest=True,
+        require_full_regression=True,
+        telemetry_db=db_path,
+    )
+    assert rep_partial.passed is False
+    assert gate_code in {v.code for v in rep_partial.violations}
+
+    # 3. Newer dynamic/tier-1 run must NOT be masked by an older tier-3 run
+    t1 = t0 + timedelta(minutes=5)
+    t2 = t0 + timedelta(minutes=10)
+    conn = duckdb.connect(str(db_path), read_only=False)
+    try:
+        conn.executemany(
+            "INSERT INTO test_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                ("r-sb-t3", "sandbox-init", "aaa", "tier-3", 900, 3, 0, t1),
+                ("r-sb-dyn", "sandbox-init", "bbb", "dynamic", 200, 1, 0, t2),
+            ],
+        )
+    finally:
+        conn.close()
+
+    rep_masked = audit_mod.run_release_audit(
+        projects_root=ws,
+        repo_root=ws / "sandbox-init",
+        check_manifest=True,
+        require_full_regression=True,
+        telemetry_db=db_path,
+    )
+    assert rep_masked.passed is False
+    assert gate_code in {v.code for v in rep_masked.violations}
+
+    # 4. Latest tier-3 run with failed_count > 0 must fail closed
+    t3 = t0 + timedelta(minutes=15)
+    conn = duckdb.connect(str(db_path), read_only=False)
+    try:
+        conn.execute(
+            "INSERT INTO test_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("r-sb-fail", "sandbox-init", "ccc", "tier-3", 950, 3, 1, t3),
+        )
+    finally:
+        conn.close()
+
+    rep_failed = audit_mod.run_release_audit(
+        projects_root=ws,
+        repo_root=ws / "sandbox-init",
+        check_manifest=True,
+        require_full_regression=True,
+        telemetry_db=db_path,
+    )
+    assert rep_failed.passed is False
+    assert gate_code in {v.code for v in rep_failed.violations}
+
+    # 5. Latest tier-3 run below manifest offline_test_count floor must fail
+    t4 = t0 + timedelta(minutes=20)
+    conn = duckdb.connect(str(db_path), read_only=False)
+    try:
+        conn.execute(
+            "INSERT INTO test_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("r-sb-low", "sandbox-init", "ddd", "tier-3", 400, 1, 0, t4),
+        )
+    finally:
+        conn.close()
+
+    rep_low = audit_mod.run_release_audit(
+        projects_root=ws,
+        repo_root=ws / "sandbox-init",
+        check_manifest=True,
+        require_full_regression=True,
+        telemetry_db=db_path,
+    )
+    assert rep_low.passed is False
+    assert gate_code in {v.code for v in rep_low.violations}
+
+    # 6. Green latest tier-3 across all repos passes on tier-3, fails on tier-1
+    t5 = t0 + timedelta(minutes=25)
+    conn = duckdb.connect(str(db_path), read_only=False)
+    try:
+        conn.execute(
+            "INSERT INTO test_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("r-sb-ok", "sandbox-init", "eee", "tier-3", 900, 3, 0, t5),
+        )
+    finally:
+        conn.close()
+
+    rep_tier_bypass = audit_mod.run_release_audit(
+        projects_root=ws,
+        repo_root=ws / "sandbox-init",
+        check_manifest=True,
+        require_full_regression=True,
+        telemetry_db=db_path,
+        tier="tier-1",
+    )
+    assert rep_tier_bypass.passed is False
+    assert gate_code in {v.code for v in rep_tier_bypass.violations}
+
+    rep_ok = audit_mod.run_release_audit(
+        projects_root=ws,
+        repo_root=ws / "sandbox-init",
+        check_manifest=True,
+        require_full_regression=True,
+        telemetry_db=db_path,
+        tier="tier-3",
+    )
+    assert rep_ok.passed is True, rep_ok.model_dump_json(indent=2)
+    assert rep_ok.full_regression_checked is True
+
+    rc_cli = audit_mod.main(
+        [
+            "--projects-root",
+            str(ws),
+            "--repo-root",
+            str(ws / "sandbox-init"),
+            "--check-manifest",
+            "--require-full-regression",
+            "--telemetry-db",
+            str(db_path),
+            "--format",
+            "json",
+        ]
+    )
+    assert rc_cli == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["passed"] is True
+    assert payload["full_regression_checked"] is True
+
+
+@pytest.mark.ac("AC-04")
+def test_major_bump_auto_triggers_full_regression_git_and_releases_fallback(
+    tmp_path: Path,
+) -> None:
+    """Verify major bump triggers CAPA-024 gate via git tags and RELEASES.md."""
+    audit_mod = _load_release_audit_module()
+    gate_code = audit_mod.AuditViolationCode.FULL_REGRESSION_GATE_FAILURE
+
+    # Path A: .git tag v1.0.0 with manifest bumped to 2.0.0
+    if shutil.which("git") is not None:
+        ws_git = _seed_manifest_two_repo_workspace(
+            tmp_path / "ws_git",
+            hub_ver="1.1.0",
+            sb_ver="2.0.0",
+            init_dunder_ver="2.0.0",
+            releases_top_ver="1.1.0",
+        )
+        sb_dir = ws_git / "sandbox-init"
+        subprocess.run(["git", "init", "-b", "main", str(sb_dir)], check=True)
+        subprocess.run(
+            ["git", "-C", str(sb_dir), "config", "user.email", "t@example.com"],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(sb_dir), "config", "user.name", "Tester"],
+            check=True,
+        )
+        subprocess.run(["git", "-C", str(sb_dir), "add", "."], check=True)
+        subprocess.run(
+            ["git", "-C", str(sb_dir), "commit", "-m", "seed"],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(sb_dir),
+                "-c",
+                "tag.gpgSign=false",
+                "tag",
+                "-a",
+                "v1.0.0",
+                "-m",
+                "v1.0.0",
+            ],
+            check=True,
+        )
+
+        rep_auto_fail = audit_mod.run_release_audit(
+            projects_root=ws_git,
+            repo_root=sb_dir,
+            check_manifest=True,
+            require_full_regression=False,
+            telemetry_db=tmp_path / "no_db_git.duckdb",
+        )
+        assert rep_auto_fail.passed is False
+        assert rep_auto_fail.full_regression_checked is True
+        assert any("sandbox-init" in item for item in rep_auto_fail.major_bump_detected)
+        assert gate_code in {v.code for v in rep_auto_fail.violations}
+
+        db_git = tmp_path / "git_green.duckdb"
+        t0 = datetime(2026, 12, 14, 9, 0, 0)
+        _seed_test_runs_db(
+            db_git,
+            [
+                ("r1", "spanskikh", "aaa", "tier-3", 300, 2, 0, t0),
+                ("r2", "sandbox-init", "aaa", "tier-3", 500, 3, 0, t0),
+            ],
+        )
+        rep_auto_ok = audit_mod.run_release_audit(
+            projects_root=ws_git,
+            repo_root=sb_dir,
+            check_manifest=True,
+            require_full_regression=False,
+            telemetry_db=db_git,
+        )
+        assert rep_auto_ok.passed is True, rep_auto_ok.model_dump_json(indent=2)
+        assert rep_auto_ok.full_regression_checked is True
+
+        # INVARIANT: Already-tagged v2.0.0 repo must not false-trigger gate.
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(sb_dir),
+                "-c",
+                "tag.gpgSign=false",
+                "tag",
+                "-a",
+                "v2.0.0",
+                "-m",
+                "v2.0.0",
+            ],
+            check=True,
+        )
+        rep_tagged = audit_mod.run_release_audit(
+            projects_root=ws_git,
+            repo_root=sb_dir,
+            check_manifest=True,
+            require_full_regression=False,
+            telemetry_db=tmp_path / "no_db_tagged.duckdb",
+        )
+        assert rep_tagged.passed is True, rep_tagged.model_dump_json(indent=2)
+        assert rep_tagged.major_bump_detected == []
+
+    # Path B: No .git directory -> RELEASES.md fallback detects major bump
+    ws_rel = _seed_manifest_two_repo_workspace(
+        tmp_path / "ws_releases",
+        hub_ver="2.0.0",
+        sb_ver="1.3.0",
+        init_dunder_ver="1.3.0",
+        releases_top_ver="1.0.0",
+    )
+    rep_rel_fail = audit_mod.run_release_audit(
+        projects_root=ws_rel,
+        repo_root=ws_rel / "sandbox-init",
+        check_manifest=True,
+        require_full_regression=False,
+        telemetry_db=tmp_path / "no_db_rel.duckdb",
+    )
+    assert rep_rel_fail.passed is False
+    assert rep_rel_fail.full_regression_checked is True
+    assert rep_rel_fail.major_bump_detected
+    assert gate_code in {v.code for v in rep_rel_fail.violations}
+
+    db_rel = tmp_path / "rel_green.duckdb"
+    t1 = datetime(2026, 12, 14, 9, 30, 0)
+    _seed_test_runs_db(
+        db_rel,
+        [
+            ("r1", "spanskikh", "aaa", "tier-3", 300, 2, 0, t1),
+            ("r2", "sandbox-init", "aaa", "tier-3", 500, 3, 0, t1),
+        ],
+    )
+    rep_rel_ok = audit_mod.run_release_audit(
+        projects_root=ws_rel,
+        repo_root=ws_rel / "sandbox-init",
+        check_manifest=True,
+        require_full_regression=False,
+        telemetry_db=db_rel,
+    )
+    assert rep_rel_ok.passed is True, rep_rel_ok.model_dump_json(indent=2)
+    assert rep_rel_ok.full_regression_checked is True
+
+
+@pytest.mark.ac("AC-05")
+def test_check_manifest_enforces_init_dunder_version_and_changelog_semver(
+    tmp_path: Path,
+) -> None:
+    """Verify CAPA-025 enforces __init__.__version__ and CHANGELOG SemVer."""
+    ws = _seed_manifest_two_repo_workspace(
+        tmp_path / "ws_semver",
+        hub_ver="1.1.0",
+        sb_ver="1.3.0",
+        init_dunder_ver="1.3.0",
+    )
+
+    ok_rep = run_release_audit(
+        projects_root=ws,
+        repo_root=ws / "sandbox-init",
+        check_manifest=True,
+    )
+    assert ok_rep.passed is True, ok_rep.model_dump_json(indent=2)
+
+    # 1. CHANGELOG.md top SemVer mismatch triggers MANIFEST_DRIFT
+    changelog_path = ws / "sandbox-init" / "CHANGELOG.md"
+    orig_changelog = changelog_path.read_text(encoding="utf-8")
+    changelog_path.write_text(
+        "# Changelog\n\n## [1.2.0] - CR-028 (FEAT-001, BUG-001, CAPA-001)\n",
+        encoding="utf-8",
+    )
+    cl_rep = run_release_audit(
+        projects_root=ws,
+        repo_root=ws / "sandbox-init",
+        check_manifest=True,
+    )
+    assert cl_rep.passed is False
+    assert any(
+        v.code == AuditViolationCode.MANIFEST_DRIFT and "CHANGELOG.md" in v.file
+        for v in cl_rep.violations
+    )
+
+    # 2. src/sandbox_init/__init__.py:__version__ mismatch triggers MANIFEST_DRIFT
+    changelog_path.write_text(orig_changelog, encoding="utf-8")
+    init_path = ws / "sandbox-init" / "src" / "sandbox_init" / "__init__.py"
+    orig_init = init_path.read_text(encoding="utf-8")
+    init_path.write_text('__version__ = "1.0.0"\n', encoding="utf-8")
+    init_rep = run_release_audit(
+        projects_root=ws,
+        repo_root=ws / "sandbox-init",
+        check_manifest=True,
+    )
+    assert init_rep.passed is False
+    assert any(
+        v.code == AuditViolationCode.MANIFEST_DRIFT and "__init__.py" in v.file
+        for v in init_rep.violations
+    )
+
+    # 3. Top ## [Unreleased] banner above matching ## [1.3.0] must pass cleanly
+    init_path.write_text(orig_init, encoding="utf-8")
+    changelog_path.write_text(
+        "# Changelog\n\n## [Unreleased]\n\n- Pending notes.\n\n"
+        "## [1.3.0] - CR-028 (FEAT-001, BUG-001, CAPA-001)\n",
+        encoding="utf-8",
+    )
+    unrel_rep = run_release_audit(
+        projects_root=ws,
+        repo_root=ws / "sandbox-init",
+        check_manifest=True,
+    )
+    assert unrel_rep.passed is True, unrel_rep.model_dump_json(indent=2)
+
+
+@pytest.mark.ac("AC-04")
+@pytest.mark.ac("AC-05")
+def test_cr049_target_versions_dunder_version_and_devprocess_rules() -> None:
+    """Verify CR-049 SemVer targets (1.3.0 / 1.1.0) and DEVPROCESS CAPA rules."""
+    assert getattr(sandbox_init, "__version__", None) == "1.3.0"
+
+    manifest = load_cluster_manifest(prefer_sibling=False, verify=True)
+    assert manifest.cluster_release == "CR-049"
+    assert manifest.repos["sandbox-init"].version == "1.3.0"
+    assert manifest.repos["spanskikh"].version == "1.1.0"
+    assert DEFAULT_REPO_VERSION_OVERRIDES["sandbox-init"] == "1.3.0"
+    assert DEFAULT_REPO_VERSION_OVERRIDES["spanskikh"] == "1.1.0"
+
+    devp_path = REPO_ROOT.parent / "spanskikh" / "DEVPROCESS.md"
+    if devp_path.is_file():
+        devp_text = devp_path.read_text(encoding="utf-8")
+        assert "CAPA-024" in devp_text
+        assert "CAPA-025" in devp_text

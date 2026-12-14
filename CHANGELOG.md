@@ -2,6 +2,22 @@
 
 All notable changes and formal Change Requests (CRs) for `sandbox-init` are documented in this file.
 
+## [1.3.0] - 2026-12-14 — CR-049: Dynamic Risk- & Failure-Driven Coverage Planner, Major-Release Full-Regression Gate & Mandatory SemVer Sync
+### Objective & Risk Mitigated
+- **Closed Residual Risk:** Eliminates manual ad-hoc test subset selection during inner-loop CR sprints while mathematically preventing unhealed-failure drops (`ESC-03` fail-closed `Z3` `UNSAT` overflow), major-release regression bypasses (`CAPA-024`), and multi-surface SemVer drift (`CAPA-025`: realigning `sandbox-init` to `1.3.0` across `pyproject.toml`, `__init__.py`, `CHANGELOG.md`, `cluster_manifest.json`, and `_fallback_manifest.json`).
+- **Traceability:** Change Request `CR-049` (`FEAT-032`, `CAPA-024`, `CAPA-025`, `CAPA-019`, `CAPA-020`, `CAPA-022`).
+
+### Added & Changed
+- `src/sandbox_init/manifest.py` & `src/sandbox_init/_fallback_manifest.json` (`AC-01`, `FEAT-032`): Added `RiskRegisterEntry` (`extra="forbid"`, `frozen=True`, `1 <= S/O/D <= 10`) and additive `ClusterManifest.risk_register`, extended `verify_manifest_z3()` with tracked `inv_risk_ids_unique`, `inv_risk_rpn_exact_<id>`, and `inv_risk_repo_known_<id>` proofs, and synced canonical `RSK-001..RSK-010` and `CR-049` baseline (`884` offline tests, `28` disjoint tools).
+- `src/sandbox_init/test_planner.py` (`AC-02`, `AC-03`, `FEAT-032`): Added `AstImpactEdge` (`import`, `call`, `direct_test` edges with fail-closed `SyntaxError` guard), read-only DuckDB timing/failure/flaky query (`NodeTelemetryRecord` with zero-creation `cold_start` `250ms` fallback), `DynamicTestRationale`, `DynamicCoveragePlan`, `load_risk_register()`, `score_node_risk_rpn()`, `TestCoveragePlanner.plan_dynamic()` / `plan_repo_dynamic()` (`Z3` `QF_LIA` `priority="lex"` exact tie-breaking + fail-closed `ESC-03` overflow diagnostics), `format_dynamic_plan_markdown()`, and CLI `plan --mode dynamic --budget-ms <ms> --format json|markdown|text`.
+- `src/sandbox_init/release_audit.py`, `src/sandbox_init/__init__.py`, & `pyproject.toml` (`AC-04`, `AC-05`, `CAPA-024`, `CAPA-025`): Added `AuditViolationCode.FULL_REGRESSION_GATE_FAILURE`, `detect_major_version_bumps()` (Git tags + `RELEASES.md` fallback), `check_full_regression_gate()` (`ROW_NUMBER()` over DuckDB `test_runs` per repo), `--require-full-regression`, `--telemetry-db`, AST `__init__.py:__version__` and `CHANGELOG.md` top SemVer parity enforcement in `--check-manifest`, and synchronized `sandbox-init` to `1.3.0`.
+- `tests/{test_manifest,test_test_planner,test_release_audit,test_governance_mcp}.py`: Added `12` `CR-049` acceptance tests tagged `@pytest.mark.ac("AC-01".."AC-05")` (`138` offline tests total).
+
+### Verification Evidence
+- `./scripts/run_logged.sh cr049_ruff -- .venv/bin/ruff check src tests`: `All checks passed!` (`0` errors).
+- `./scripts/run_logged.sh cr049_mypy -- .venv/bin/mypy src tests --strict`: `Success: no issues found`.
+- `./scripts/run_logged.sh cr049_pytest -- .venv/bin/pytest -v -m "not integration"`: `138 passed, 4 deselected`.
+
 ## [1.2.0] - 2026-12-13 — CR-041: Local Governance FastMCP Server & Static `AGENTS.md` Renderer
 ### Objective & Risk Mitigated
 - **Closed Residual Risk:** Eliminates multi-repository governance instruction drift and enforces `CAPA-019` (`Architect Clarify-Gate`, `ESC-01..ESC-05` escalation brief validation/sanitization, and `CR` git pre-flight checks) over a zero-port `stdio` `FastMCP` server paired with a deterministic standalone `AGENTS.md` CLI renderer (`FEAT-015`, `CR-041`).

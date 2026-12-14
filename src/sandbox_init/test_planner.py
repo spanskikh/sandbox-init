@@ -22,12 +22,17 @@ import duckdb
 import z3
 from pydantic import BaseModel, ConfigDict, Field
 
-from sandbox_init.manifest import load_cluster_manifest
+from sandbox_init.manifest import RiskRegisterEntry, load_cluster_manifest
 
 TierName = Literal["tier-1", "tier-2", "tier-3"]
+PlannerMode = Literal["static", "dynamic"]
 DEFAULT_DURATION_MS = 250
 DEFAULT_TIER1_BUDGET_MS = 5000
 DEFAULT_TIER2_BUDGET_MS = 20000
+DEFAULT_BASE_RPN = 10
+AST_DIRECT_TEST_BONUS = 200
+AST_TRANSITIVE_IMPACT_BONUS = 100
+FLAKY_PRIORITY_BONUS = 150
 _PRAGMA_SETUP = "SET memory_limit='512MB'; SET threads=2;"
 
 _LOCKS_GUARD = threading.Lock()
@@ -160,6 +165,17 @@ class RepoParetoTotal(BaseModel):
     total_duration_ms: int = Field(ge=0)
 
 
+class AstImpactEdge(BaseModel):
+    """Directed static Python AST impact edge from source file to test."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_file: str = Field(min_length=1)
+    target_file: str = Field(min_length=1)
+    edge_kind: Literal["import", "call", "direct_test"]
+    symbol: str = Field(min_length=1)
+
+
 class AstImpactResult(BaseModel):
     """Deterministic static Python AST reverse-import impact analysis."""
 
@@ -170,6 +186,76 @@ class AstImpactResult(BaseModel):
     impacted_tests: tuple[str, ...]
     fail_closed_full_repo: bool
     fail_closed_reasons: tuple[str, ...] = ()
+    impact_edges: tuple[AstImpactEdge, ...] = ()
+
+
+class NodeTelemetryRecord(BaseModel):
+    """Aggregated read-only DuckDB timing and failure state for one test."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    repo: str = Field(min_length=1)
+    nodeid: str = Field(min_length=1)
+    run_count: int = Field(ge=1)
+    p95_duration_ms: int = Field(ge=0)
+    failure_count: int = Field(ge=0)
+    pass_count: int = Field(ge=0)
+    last_outcome: str = Field(min_length=1)
+
+    @property
+    def is_unhealed_failure(self) -> bool:
+        """Return True when latest recorded outcome is failed or error."""
+        return self.last_outcome in {"failed", "error"}
+
+    @property
+    def is_flaky(self) -> bool:
+        """Return True when node has both failed/error and passed runs."""
+        return self.failure_count > 0 and self.pass_count > 0
+
+
+class DynamicTestRationale(BaseModel):
+    """Per-test coverage rationale explaining why a test was selected."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    repo: str = Field(min_length=1)
+    nodeid: str = Field(min_length=1)
+    est_duration_ms: int = Field(ge=0)
+    rpn_score: int = Field(ge=1)
+    ast_impact_bonus: int = Field(ge=0)
+    flaky_bonus: int = Field(ge=0)
+    priority_score: int = Field(ge=1)
+    matched_risk_ids: tuple[str, ...] = ()
+    matched_ast_edges: tuple[AstImpactEdge, ...] = ()
+    pinned: bool = False
+    pinned_reason: str | None = None
+    is_flaky: bool = False
+    last_outcome: str | None = None
+
+
+class DynamicCoveragePlan(BaseModel):
+    """Deterministic Z3 QF_LIA dynamic coverage plan and rationale report."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    mode: Literal["dynamic"] = "dynamic"
+    budget_ms: int = Field(ge=0)
+    selected_nodeids: tuple[str, ...]
+    skipped_nodeids: tuple[str, ...]
+    pinned_failure_nodeids: tuple[str, ...] = ()
+    pinned_overflow_nodeids: tuple[str, ...] = ()
+    estimated_total_ms: int = Field(ge=0)
+    total_rpn_covered: int = Field(ge=0)
+    total_priority_score: int = Field(ge=0)
+    matched_risk_ids: tuple[str, ...] = ()
+    matched_ast_edges: tuple[AstImpactEdge, ...] = ()
+    rationale: tuple[DynamicTestRationale, ...] = ()
+    z3_status: Literal["SAT", "UNSAT"]
+    unsat_core: tuple[str, ...] = ()
+    escalation_code: Literal["ESC-03"] | None = None
+    overflow_ms: int = Field(default=0, ge=0)
+    cold_start: bool = False
+    fail_closed_full_repo: bool = False
 
 
 class TestCaseSpec(BaseModel):
@@ -584,11 +670,84 @@ def _extract_imported_modules(
     return imported
 
 
+def _extract_public_definitions(tree: ast.Module) -> set[str]:
+    """Extract top-level public function and class names from a module AST."""
+    defs: set[str] = set()
+    for stmt in tree.body:
+        if isinstance(
+            stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        ):
+            if not stmt.name.startswith("_"):
+                defs.add(stmt.name)
+    return defs
+
+
+def _extract_called_symbols(tree: ast.AST) -> set[str]:
+    """Extract statically referenced call target names from an AST."""
+    called: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name):
+                called.add(node.func.id)
+            elif isinstance(node.func, ast.Attribute):
+                called.add(node.func.attr)
+    return called
+
+
+def load_risk_register(
+    manifest_path: Path | str | None = None,
+) -> tuple[RiskRegisterEntry, ...]:
+    """Load Z3-verified FMEA Risk Register entries strictly offline.
+
+    Args:
+        manifest_path: Optional override path to cluster_manifest.json.
+
+    Returns:
+        Tuple of validated RiskRegisterEntry records from the manifest.
+    """
+    manifest = load_cluster_manifest(manifest_path, verify=True)
+    return manifest.risk_register
+
+
+def score_node_risk_rpn(
+    repo: str,
+    nodeid: str,
+    risk_register: Sequence[RiskRegisterEntry],
+    *,
+    linked_sources: Sequence[str] = (),
+) -> tuple[int, tuple[str, ...]]:
+    """Compute cumulative RPN score and matched risk IDs for a test node.
+
+    Args:
+        repo: Target repository name.
+        nodeid: Repo-relative POSIX pytest node identifier.
+        risk_register: Sequence of RiskRegisterEntry rules to match.
+        linked_sources: Optional AST-linked source file paths.
+
+    Returns:
+        Tuple of (rpn_score >= DEFAULT_BASE_RPN, sorted matched risk IDs).
+    """
+    haystacks = [nodeid.lower(), *(src.lower() for src in linked_sources)]
+    matched_by_id: dict[str, int] = {}
+    for entry in risk_register:
+        if entry.repo not in ("*", repo):
+            continue
+        if any(
+            pat.lower() in hay
+            for pat in entry.module_patterns
+            for hay in haystacks
+        ):
+            matched_by_id[entry.risk_id] = entry.rpn
+    if not matched_by_id:
+        return DEFAULT_BASE_RPN, ()
+    return sum(matched_by_id.values()), tuple(sorted(matched_by_id))
+
+
 def analyze_ast_impact(
     repo_root: Path | str,
     changed_files: Sequence[str],
 ) -> AstImpactResult:
-    """Compute static Python AST reverse-import test impact (fail-closed)."""
+    """Compute static Python AST import/call/direct test impact (fail-closed)."""
     root = Path(repo_root).resolve()
     normalized = tuple(
         sorted({_normalize_rel_path(p) for p in changed_files if p.strip()})
@@ -613,7 +772,7 @@ def analyze_ast_impact(
             fail_closed_full_repo=False,
         )
 
-    # 1. Fail-closed on shared infrastructure edits
+    # INVARIANT: Shared infrastructure edits always escalate to full repo.
     infra_reasons: list[str] = []
     for rel in normalized:
         name = Path(rel).name
@@ -628,7 +787,6 @@ def analyze_ast_impact(
             fail_closed_reasons=tuple(sorted(infra_reasons)),
         )
 
-    # 2. Pure documentation edits have zero Python test blast radius
     if all(Path(rel).suffix.lower() in _DOC_ONLY_SUFFIXES for rel in normalized):
         return AstImpactResult(
             changed_files=normalized,
@@ -637,7 +795,6 @@ def analyze_ast_impact(
             fail_closed_full_repo=False,
         )
 
-    # 3. Non-Python non-doc changes fail closed conservatively
     non_py_other = [
         rel
         for rel in normalized
@@ -653,7 +810,6 @@ def analyze_ast_impact(
             fail_closed_reasons=reasons,
         )
 
-    # 4. Build AST import graph across src/ and tests/ + changed .py files
     graph_files = sorted(
         set(py_files)
         | {rel for rel in normalized if rel.endswith(".py") and (root / rel).is_file()}
@@ -665,6 +821,9 @@ def analyze_ast_impact(
             mod_to_file[mod_name] = rel
 
     reverse_edges: dict[str, set[str]] = {rel: set() for rel in graph_files}
+    file_defs: dict[str, set[str]] = {}
+    test_calls: dict[str, set[str]] = {}
+    symbol_to_sources: dict[str, set[str]] = {}
     syntax_reasons: list[str] = []
 
     for rel in graph_files:
@@ -687,6 +846,14 @@ def analyze_ast_impact(
                 if target is not None and target != rel:
                     reverse_edges[target].add(rel)
 
+        if _is_test_file(rel):
+            test_calls[rel] = _extract_called_symbols(tree)
+        else:
+            pub_defs = _extract_public_definitions(tree)
+            file_defs[rel] = pub_defs
+            for sym in pub_defs:
+                symbol_to_sources.setdefault(sym, set()).add(rel)
+
     if syntax_reasons:
         return AstImpactResult(
             changed_files=normalized,
@@ -698,22 +865,86 @@ def analyze_ast_impact(
 
     seeds = [rel for rel in normalized if rel.endswith(".py")]
     visited: set[str] = set()
-    queue: deque[str] = deque(seeds)
-    while queue:
-        cur = queue.popleft()
-        if cur in visited:
+    edge_set: set[AstImpactEdge] = set()
+
+    for seed in seeds:
+        if _is_test_file(seed):
+            visited.add(seed)
+            edge_set.add(
+                AstImpactEdge(
+                    source_file=seed,
+                    target_file=seed,
+                    edge_kind="direct_test",
+                    symbol=Path(seed).stem,
+                )
+            )
             continue
-        visited.add(cur)
-        for dependent in sorted(reverse_edges.get(cur, set())):
-            if dependent not in visited:
-                queue.append(dependent)
+
+        local_seen: set[str] = set()
+        queue: deque[str] = deque([seed])
+        while queue:
+            cur = queue.popleft()
+            if cur in local_seen:
+                continue
+            local_seen.add(cur)
+            for dependent in sorted(reverse_edges.get(cur, set())):
+                if dependent not in local_seen:
+                    queue.append(dependent)
+        visited |= local_seen
+
+        seed_symbol = _path_to_module_name(seed) or Path(seed).stem
+        seed_defs = file_defs.get(seed, set())
+        for rel in sorted(local_seen):
+            if not _is_test_file(rel):
+                continue
+            edge_set.add(
+                AstImpactEdge(
+                    source_file=seed,
+                    target_file=rel,
+                    edge_kind="import",
+                    symbol=seed_symbol,
+                )
+            )
+            called_here = test_calls.get(rel, set())
+            for sym in sorted(seed_defs & called_here):
+                edge_set.add(
+                    AstImpactEdge(
+                        source_file=seed,
+                        target_file=rel,
+                        edge_kind="call",
+                        symbol=sym,
+                    )
+                )
+
+        # NOTE: Match unique >=6-char symbols called without explicit import.
+        for sym in sorted(seed_defs):
+            if len(sym) < 6 or symbol_to_sources.get(sym) != {seed}:
+                continue
+            for test_rel in all_tests:
+                if sym in test_calls.get(test_rel, set()):
+                    visited.add(test_rel)
+                    edge_set.add(
+                        AstImpactEdge(
+                            source_file=seed,
+                            target_file=test_rel,
+                            edge_kind="call",
+                            symbol=sym,
+                        )
+                    )
 
     impacted_tests = tuple(sorted(rel for rel in visited if _is_test_file(rel)))
+    sorted_edges = tuple(
+        sorted(
+            edge_set,
+            key=lambda e: (e.target_file, e.source_file, e.edge_kind, e.symbol),
+        )
+    )
     return AstImpactResult(
         changed_files=normalized,
         impacted_modules=tuple(sorted(visited)),
         impacted_tests=impacted_tests,
         fail_closed_full_repo=False,
+        impact_edges=sorted_edges,
     )
 
 
@@ -910,6 +1141,271 @@ class TestCoveragePlanner:
             (str(r[0]), str(r[1])): (int(r[2]), str(r[3])) for r in rows
         }
         return False, mapping
+
+    def _read_detailed_telemetry(
+        self,
+    ) -> tuple[bool, dict[tuple[str, str], NodeTelemetryRecord]]:
+        """Read-only DuckDB timing/failure load; never creates absent DB."""
+        if str(self._db_target) == ":memory:":
+            return True, {}
+        path = Path(self._db_target)
+        if not path.is_file():
+            return True, {}
+        try:
+            conn = _connect_with_retry(str(path), read_only=True)
+        except duckdb.Error:
+            return True, {}
+        try:
+            rows = conn.execute(
+                """
+                SELECT
+                    repo,
+                    nodeid,
+                    CAST(COUNT(*) AS INTEGER) AS run_count,
+                    CAST(
+                        CEIL(QUANTILE_CONT(duration_ms, 0.95)) AS INTEGER
+                    ) AS p95_duration_ms,
+                    CAST(
+                        SUM(
+                            CASE
+                                WHEN outcome IN ('failed', 'error') THEN 1
+                                ELSE 0
+                            END
+                        ) AS INTEGER
+                    ) AS failure_count,
+                    CAST(
+                        SUM(CASE WHEN outcome = 'passed' THEN 1 ELSE 0 END)
+                        AS INTEGER
+                    ) AS pass_count,
+                    ARG_MAX(outcome, recorded_at) AS last_outcome
+                FROM test_timings
+                GROUP BY repo, nodeid
+                """
+            ).fetchall()
+        except duckdb.Error:
+            return True, {}
+        finally:
+            conn.close()
+        if not rows:
+            return True, {}
+        mapping: dict[tuple[str, str], NodeTelemetryRecord] = {}
+        for row in rows:
+            rec = NodeTelemetryRecord(
+                repo=str(row[0]),
+                nodeid=str(row[1]),
+                run_count=int(row[2]),
+                p95_duration_ms=int(row[3]),
+                failure_count=int(row[4]),
+                pass_count=int(row[5]),
+                last_outcome=str(row[6]),
+            )
+            mapping[(rec.repo, rec.nodeid)] = rec
+        return False, mapping
+
+    @staticmethod
+    def _verify_dynamic_feasibility(
+        ordered: list[TestCaseSpec],
+        durations: list[int],
+        pinned_indices: set[int],
+        *,
+        budget_ms: int,
+        exclude_slow: bool,
+    ) -> tuple[str, ...]:
+        """Prove hard budget/pin feasibility via tracked Z3 QF_LIA solver."""
+        solver = z3.Solver()
+        solver.set(unsat_core=True)
+
+        x_vars = [z3.Int(f"dx_{i}") for i in range(len(ordered))]
+        for x_var in x_vars:
+            solver.add(x_var >= 0, x_var <= 1)
+
+        atom_budget = z3.Bool("inv_budget_within_limit")
+        atom_pinned = z3.Bool("inv_pinned_failures_included")
+        assumptions: list[z3.BoolRef] = [atom_budget, atom_pinned]
+
+        budget_expr = (
+            z3.Sum(
+                [
+                    z3.IntVal(d) * xv
+                    for d, xv in zip(durations, x_vars, strict=True)
+                ]
+            )
+            <= z3.IntVal(budget_ms)
+            if x_vars
+            else z3.BoolVal(True)
+        )
+        solver.add(z3.Implies(atom_budget, budget_expr))
+
+        pinned_terms = [x_vars[i] == 1 for i in sorted(pinned_indices)]
+        pinned_expr = z3.And(pinned_terms) if pinned_terms else z3.BoolVal(True)
+        solver.add(z3.Implies(atom_pinned, pinned_expr))
+
+        if exclude_slow:
+            atom_slow = z3.Bool("inv_slow_excluded")
+            slow_terms = [
+                x_vars[i] == 0
+                for i, spec in enumerate(ordered)
+                if spec.is_slow
+            ]
+            slow_expr = z3.And(slow_terms) if slow_terms else z3.BoolVal(True)
+            solver.add(z3.Implies(atom_slow, slow_expr))
+            assumptions.append(atom_slow)
+
+        if solver.check(*assumptions) == z3.sat:
+            return ()
+        return tuple(sorted(str(c) for c in solver.unsat_core()))
+
+    @staticmethod
+    def _select_dynamic_under_budget(
+        ordered: list[TestCaseSpec],
+        durations: list[int],
+        priorities: list[int],
+        pinned_indices: set[int],
+        *,
+        budget_ms: int,
+        exclude_slow: bool,
+    ) -> set[int]:
+        """Maximize priority under budget with exact lexicographic tie-break."""
+        selected: set[int] = set(pinned_indices)
+        used_ms = sum(durations[i] for i in selected)
+        optional = [
+            i
+            for i, spec in enumerate(ordered)
+            if i not in selected and (not exclude_slow or not spec.is_slow)
+        ]
+        if not optional:
+            return selected
+
+        remaining_budget = budget_ms - used_ms
+        if remaining_budget < 0:
+            return selected
+
+        if len(optional) <= 64:
+            opt = z3.Optimize()
+            # INVARIANT: Lexicographic priority yields unique permutation-safe ties.
+            opt.set("priority", "lex")
+            opt.set("timeout", 2000)
+            vars_map: dict[int, z3.ArithRef] = {}
+            for idx in optional:
+                v = z3.Int(f"dpick_{idx}")
+                opt.add(v >= 0, v <= 1)
+                vars_map[idx] = v
+
+            opt.add(
+                z3.Sum(
+                    [z3.IntVal(durations[i]) * vars_map[i] for i in optional]
+                )
+                <= z3.IntVal(remaining_budget)
+            )
+            opt.maximize(
+                z3.Sum(
+                    [z3.IntVal(priorities[i]) * vars_map[i] for i in optional]
+                )
+            )
+            opt.minimize(
+                z3.Sum(
+                    [z3.IntVal(durations[i]) * vars_map[i] for i in optional]
+                )
+            )
+            for idx in optional:
+                opt.maximize(vars_map[idx])
+
+            if opt.check() == z3.sat:
+                model = opt.model()
+                for idx in optional:
+                    val = model.eval(vars_map[idx], model_completion=True)
+                    if str(val) == "1":
+                        selected.add(idx)
+                return selected
+
+        ranked = sorted(
+            optional,
+            key=lambda i: (
+                -(priorities[i] / max(durations[i], 1)),
+                -priorities[i],
+                durations[i],
+                ordered[i].repo,
+                ordered[i].nodeid,
+            ),
+        )
+        rem = remaining_budget
+        for idx in ranked:
+            if durations[idx] <= rem:
+                selected.add(idx)
+                rem -= durations[idx]
+        return selected
+
+    @staticmethod
+    def _verify_selected_dynamic_plan_z3(
+        ordered: list[TestCaseSpec],
+        durations: list[int],
+        pinned_indices: set[int],
+        selected_indices: set[int],
+        *,
+        budget_ms: int,
+        exclude_slow: bool,
+    ) -> tuple[Literal["SAT", "UNSAT"], tuple[str, ...]]:
+        """Formally verify final dynamic selection via tracked Z3 QF_LIA."""
+        solver = z3.Solver()
+        solver.set(unsat_core=True)
+
+        x_vars: list[z3.ArithRef] = []
+        for i in range(len(ordered)):
+            xv = z3.Int(f"dsel_{i}")
+            solver.add(xv == (1 if i in selected_indices else 0))
+            x_vars.append(xv)
+
+        invariants: list[tuple[str, Any]] = [
+            (
+                "inv_selected_subset_valid",
+                z3.BoolVal(selected_indices.issubset(set(range(len(ordered))))),
+            ),
+            (
+                "inv_budget_within_limit",
+                (
+                    z3.Sum(
+                        [
+                            z3.IntVal(d) * xv
+                            for d, xv in zip(durations, x_vars, strict=True)
+                        ]
+                    )
+                    <= z3.IntVal(budget_ms)
+                )
+                if x_vars
+                else z3.BoolVal(True),
+            ),
+            (
+                "inv_pinned_failures_included",
+                (
+                    z3.And([x_vars[i] == 1 for i in sorted(pinned_indices)])
+                    if pinned_indices
+                    else z3.BoolVal(True)
+                ),
+            ),
+        ]
+        if exclude_slow:
+            slow_terms = [
+                x_vars[i] == 0
+                for i, spec in enumerate(ordered)
+                if spec.is_slow
+            ]
+            invariants.append(
+                (
+                    "inv_slow_excluded",
+                    z3.And(slow_terms) if slow_terms else z3.BoolVal(True),
+                )
+            )
+
+        assumptions: list[z3.BoolRef] = []
+        for label, expr in invariants:
+            atom = z3.Bool(label)
+            assumptions.append(atom)
+            solver.add(z3.Implies(atom, expr))
+
+        if solver.check(*assumptions) == z3.sat:
+            return "SAT", ()
+        core = tuple(sorted(str(c) for c in solver.unsat_core()))
+        return "UNSAT", core
 
     def _resolve_duration(
         self,
@@ -1327,6 +1823,356 @@ class TestCoveragePlanner:
             fail_closed_full_repo=impact.fail_closed_full_repo,
         )
 
+    def plan_dynamic(
+        self,
+        *,
+        candidates: Sequence[TestCaseSpec],
+        budget_ms: int,
+        risk_register: Sequence[RiskRegisterEntry] | None = None,
+        impact: AstImpactResult | None = None,
+        pin_flaky: bool = False,
+        exclude_slow: bool = False,
+    ) -> DynamicCoveragePlan:
+        """Compute Z3 QF_LIA dynamic risk- and failure-driven coverage plan.
+
+        Args:
+            candidates: Candidate tests to select from.
+            budget_ms: Hard millisecond execution budget.
+            risk_register: Optional FMEA risk register; defaults to manifest.
+            impact: Optional static AST impact analysis result.
+            pin_flaky: When True, pin historically flaky tests mandatorily.
+            exclude_slow: When True, exclude tests marked slow.
+
+        Returns:
+            Deterministic DynamicCoveragePlan with rationale or ESC-03 UNSAT.
+        """
+        cold_start, telemetry_map = self._read_detailed_telemetry()
+        entries = (
+            tuple(risk_register)
+            if risk_register is not None
+            else load_risk_register()
+        )
+        ordered = sorted(candidates, key=lambda c: (c.repo, c.nodeid))
+
+        edges_by_test: dict[str, list[AstImpactEdge]] = {}
+        impacted_test_set: set[str] = set()
+        direct_test_set: set[str] = set()
+        fail_closed_flag = False
+        if impact is not None:
+            fail_closed_flag = impact.fail_closed_full_repo
+            impacted_test_set = set(impact.impacted_tests)
+            direct_test_set = {
+                rel for rel in impact.changed_files if _is_test_file(rel)
+            }
+            for edge in impact.impact_edges:
+                edges_by_test.setdefault(edge.target_file, []).append(edge)
+
+        durations: list[int] = []
+        priorities: list[int] = []
+        pinned_indices: set[int] = set()
+        all_rationales: list[DynamicTestRationale] = []
+
+        for idx, spec in enumerate(ordered):
+            rec = telemetry_map.get((spec.repo, spec.nodeid))
+            dur_ms = (
+                int(spec.est_duration_ms)
+                if spec.est_duration_ms is not None
+                else (
+                    rec.p95_duration_ms
+                    if rec is not None
+                    else self.default_duration_ms
+                )
+            )
+            durations.append(dur_ms)
+
+            test_file = spec.nodeid.split("::", 1)[0]
+            node_edges = tuple(
+                sorted(
+                    edges_by_test.get(test_file, []),
+                    key=lambda e: (
+                        e.target_file,
+                        e.source_file,
+                        e.edge_kind,
+                        e.symbol,
+                    ),
+                )
+            )
+            linked_sources = tuple(
+                sorted(
+                    {
+                        e.source_file
+                        for e in node_edges
+                        if e.edge_kind != "direct_test"
+                    }
+                )
+            )
+            rpn_score, matched_risks = score_node_risk_rpn(
+                spec.repo,
+                spec.nodeid,
+                entries,
+                linked_sources=linked_sources,
+            )
+
+            if test_file in direct_test_set or any(
+                e.edge_kind == "direct_test" for e in node_edges
+            ):
+                ast_bonus = AST_DIRECT_TEST_BONUS
+            elif test_file in impacted_test_set or bool(node_edges):
+                ast_bonus = AST_TRANSITIVE_IMPACT_BONUS
+            else:
+                ast_bonus = 0
+
+            is_unhealed = rec.is_unhealed_failure if rec is not None else False
+            is_flaky = rec.is_flaky if rec is not None else False
+            flaky_bonus = FLAKY_PRIORITY_BONUS if is_flaky else 0
+            priority_score = rpn_score + ast_bonus + flaky_bonus
+            priorities.append(priority_score)
+
+            is_pinned = spec.pinned or is_unhealed or (pin_flaky and is_flaky)
+            pinned_reason: str | None = None
+            if is_unhealed:
+                pinned_reason = "unhealed_failure"
+            elif spec.pinned:
+                pinned_reason = "explicit_pin"
+            elif pin_flaky and is_flaky:
+                pinned_reason = "flaky_pin"
+            if is_pinned:
+                pinned_indices.add(idx)
+
+            all_rationales.append(
+                DynamicTestRationale(
+                    repo=spec.repo,
+                    nodeid=spec.nodeid,
+                    est_duration_ms=dur_ms,
+                    rpn_score=rpn_score,
+                    ast_impact_bonus=ast_bonus,
+                    flaky_bonus=flaky_bonus,
+                    priority_score=priority_score,
+                    matched_risk_ids=matched_risks,
+                    matched_ast_edges=node_edges,
+                    pinned=is_pinned,
+                    pinned_reason=pinned_reason,
+                    is_flaky=is_flaky,
+                    last_outcome=rec.last_outcome if rec is not None else None,
+                )
+            )
+
+        pinned_nodeids = tuple(
+            ordered[i].nodeid for i in sorted(pinned_indices)
+        )
+        feas_core = self._verify_dynamic_feasibility(
+            ordered,
+            durations,
+            pinned_indices,
+            budget_ms=budget_ms,
+            exclude_slow=exclude_slow,
+        )
+        if feas_core:
+            pinned_total_ms = sum(durations[i] for i in pinned_indices)
+            overflow_ms = max(0, pinned_total_ms - budget_ms)
+            return DynamicCoveragePlan(
+                budget_ms=budget_ms,
+                selected_nodeids=(),
+                skipped_nodeids=tuple(c.nodeid for c in ordered),
+                pinned_failure_nodeids=pinned_nodeids,
+                pinned_overflow_nodeids=(
+                    pinned_nodeids if overflow_ms > 0 else ()
+                ),
+                estimated_total_ms=0,
+                total_rpn_covered=0,
+                total_priority_score=0,
+                z3_status="UNSAT",
+                unsat_core=feas_core,
+                escalation_code="ESC-03",
+                overflow_ms=overflow_ms,
+                cold_start=cold_start,
+                fail_closed_full_repo=fail_closed_flag,
+            )
+
+        selected_indices = self._select_dynamic_under_budget(
+            ordered,
+            durations,
+            priorities,
+            pinned_indices,
+            budget_ms=budget_ms,
+            exclude_slow=exclude_slow,
+        )
+        status, core = self._verify_selected_dynamic_plan_z3(
+            ordered,
+            durations,
+            pinned_indices,
+            selected_indices,
+            budget_ms=budget_ms,
+            exclude_slow=exclude_slow,
+        )
+
+        selected_sorted = sorted(selected_indices)
+        selected_rationales = tuple(all_rationales[i] for i in selected_sorted)
+        matched_risks_all = tuple(
+            sorted(
+                {
+                    rid
+                    for item in selected_rationales
+                    for rid in item.matched_risk_ids
+                }
+            )
+        )
+        matched_edges_all = tuple(
+            sorted(
+                {
+                    edge
+                    for item in selected_rationales
+                    for edge in item.matched_ast_edges
+                },
+                key=lambda e: (
+                    e.target_file,
+                    e.source_file,
+                    e.edge_kind,
+                    e.symbol,
+                ),
+            )
+        )
+        return DynamicCoveragePlan(
+            budget_ms=budget_ms,
+            selected_nodeids=tuple(ordered[i].nodeid for i in selected_sorted),
+            skipped_nodeids=tuple(
+                ordered[i].nodeid
+                for i in range(len(ordered))
+                if i not in selected_indices
+            ),
+            pinned_failure_nodeids=pinned_nodeids,
+            estimated_total_ms=sum(durations[i] for i in selected_sorted),
+            total_rpn_covered=sum(r.rpn_score for r in selected_rationales),
+            total_priority_score=sum(
+                r.priority_score for r in selected_rationales
+            ),
+            matched_risk_ids=matched_risks_all,
+            matched_ast_edges=matched_edges_all,
+            rationale=selected_rationales,
+            z3_status=status,
+            unsat_core=core,
+            escalation_code="ESC-03" if status == "UNSAT" else None,
+            cold_start=cold_start,
+            fail_closed_full_repo=fail_closed_flag,
+        )
+
+    def plan_repo_dynamic(
+        self,
+        repo_root: Path | str,
+        *,
+        budget_ms: int | None = None,
+        tier: TierName = "tier-1",
+        changed_files: Sequence[str] = (),
+        repo_name: str | None = None,
+        risk_register: Sequence[RiskRegisterEntry] | None = None,
+        pin_flaky: bool = False,
+        exclude_slow: bool = False,
+    ) -> DynamicCoveragePlan:
+        """Analyze a repository and solve a dynamic risk-weighted test plan.
+
+        Args:
+            repo_root: Repository root directory path.
+            budget_ms: Optional explicit millisecond budget override.
+            tier: Tier used to derive default budget when budget_ms is None.
+            changed_files: Optional repo-relative changed file paths.
+            repo_name: Optional explicit repository name override.
+            risk_register: Optional FMEA risk register override.
+            pin_flaky: When True, pin historically flaky tests mandatorily.
+            exclude_slow: When True, exclude slow-marked tests.
+
+        Returns:
+            Deterministic DynamicCoveragePlan covering the repo candidate pool.
+        """
+        root = Path(repo_root).resolve()
+        resolved_repo = repo_name or root.name
+        effective_budget = (
+            int(budget_ms)
+            if budget_ms is not None
+            else (
+                self.budget_tier_1_ms
+                if tier == "tier-1"
+                else self.budget_tier_2_ms
+            )
+        )
+        _, simple_tmap = self._read_telemetry_snapshot()
+        impact = analyze_ast_impact(root, changed_files)
+        direct_tests = [
+            rel for rel in impact.changed_files if _is_test_file(rel)
+        ]
+        all_cases = discover_repo_test_cases(
+            root,
+            repo_name=resolved_repo,
+            directly_modified_tests=direct_tests,
+            telemetry_map=simple_tmap,
+        )
+        return self.plan_dynamic(
+            candidates=all_cases,
+            budget_ms=effective_budget,
+            risk_register=risk_register,
+            impact=impact,
+            pin_flaky=pin_flaky,
+            exclude_slow=exclude_slow,
+        )
+
+
+def format_dynamic_plan_markdown(plan: DynamicCoveragePlan) -> str:
+    """Render a DynamicCoveragePlan as a human-readable Markdown report.
+
+    Args:
+        plan: Solved DynamicCoveragePlan instance.
+
+    Returns:
+        Markdown document summarizing budget, risk coverage, and rationale.
+    """
+    lines: list[str] = [
+        "# Dynamic Risk- & Failure-Driven Test Coverage Plan",
+        "",
+        f"- **Status:** `{plan.z3_status}` (`mode={plan.mode}`)",
+        f"- **Budget:** `{plan.estimated_total_ms} ms` / `{plan.budget_ms} ms`",
+        f"- **Selected / Skipped:** `{len(plan.selected_nodeids)}` / "
+        f"`{len(plan.skipped_nodeids)}`",
+        f"- **Total RPN Covered:** `{plan.total_rpn_covered}` "
+        f"(Priority: `{plan.total_priority_score}`)",
+        f"- **Pinned Failures:** `{len(plan.pinned_failure_nodeids)}` | "
+        f"**AST Edges Matched:** `{len(plan.matched_ast_edges)}`",
+        f"- **Cold Start:** `{plan.cold_start}` | "
+        f"**Fail-Closed Full Repo:** `{plan.fail_closed_full_repo}`",
+    ]
+    if plan.z3_status == "UNSAT" or plan.escalation_code is not None:
+        core_txt = ", ".join(plan.unsat_core) or "none"
+        lines.extend(
+            [
+                "",
+                "## Fail-Closed Escalation Diagnostics",
+                "",
+                f"- **Escalation Code:** `{plan.escalation_code or 'ESC-03'}`",
+                f"- **Overflow:** `{plan.overflow_ms} ms`",
+                f"- **UNSAT Core:** `{core_txt}`",
+            ]
+        )
+        if plan.pinned_overflow_nodeids:
+            lines.append("- **Pinned Overflow Nodes:**")
+            for nid in plan.pinned_overflow_nodeids:
+                lines.append(f"  - `{nid}`")
+        return "\n".join(lines)
+
+    lines.extend(
+        [
+            "",
+            "| Node ID | Est (ms) | RPN | AST | Flaky | Priority | Pinned | Risks |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
+        ]
+    )
+    for item in plan.rationale:
+        risks_txt = ", ".join(item.matched_risk_ids) or "-"
+        pin_txt = item.pinned_reason or ("yes" if item.pinned else "no")
+        lines.append(
+            f"| `{item.nodeid}` | {item.est_duration_ms} | {item.rpn_score} "
+            f"| {item.ast_impact_bonus} | {item.flaky_bonus} "
+            f"| {item.priority_score} | {pin_txt} | {risks_txt} |"
+        )
+    return "\n".join(lines)
+
 
 def _cmd_ingest(args: argparse.Namespace) -> int:
     store = TestTelemetryStore(args.db)
@@ -1399,6 +2245,33 @@ def _cmd_pareto(args: argparse.Namespace) -> int:
 def _cmd_plan(args: argparse.Namespace) -> int:
     planner = TestCoveragePlanner(db_path=args.db)
     repo_root = Path(args.repo_root).resolve()
+    if args.mode == "dynamic":
+        dyn_plan = planner.plan_repo_dynamic(
+            repo_root,
+            budget_ms=args.budget_ms,
+            tier=args.tier,
+            changed_files=args.changed or [],
+            repo_name=args.repo,
+            pin_flaky=bool(args.pin_flaky),
+            exclude_slow=bool(args.exclude_slow),
+        )
+        if args.format == "json":
+            print(dyn_plan.model_dump_json(indent=2))
+        elif args.format == "markdown":
+            print(format_dynamic_plan_markdown(dyn_plan))
+        else:
+            print(
+                f"[test-planner] mode=dynamic status={dyn_plan.z3_status} "
+                f"selected={len(dyn_plan.selected_nodeids)} "
+                f"skipped={len(dyn_plan.skipped_nodeids)} "
+                f"est_ms={dyn_plan.estimated_total_ms}/{dyn_plan.budget_ms}ms "
+                f"rpn={dyn_plan.total_rpn_covered} "
+                f"cold_start={dyn_plan.cold_start}"
+            )
+            for nid in dyn_plan.selected_nodeids:
+                print(nid)
+        return 0 if dyn_plan.z3_status == "SAT" else 1
+
     plan = planner.plan_repo_changes(
         repo_root,
         tier=args.tier,
@@ -1407,6 +2280,18 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     )
     if args.format == "json":
         print(plan.model_dump_json(indent=2))
+    elif args.format == "markdown":
+        budget_txt = (
+            f"{plan.budget_ms} ms" if plan.budget_ms is not None else "unbounded"
+        )
+        lines = [
+            f"# Static Test Plan (`{plan.tier}`)",
+            "",
+            f"- **Status:** `{plan.z3_status}` | **Budget:** `{budget_txt}`",
+            f"- **Selected:** `{len(plan.selected_nodeids)}` | "
+            f"**Skipped:** `{len(plan.skipped_nodeids)}`",
+        ]
+        print("\n".join(lines))
     else:
         budget_txt = (
             f"{plan.budget_ms}ms" if plan.budget_ms is not None else "unbounded"
@@ -1460,10 +2345,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_pln = sub.add_parser("plan", help="Compute Z3-verified test plan.")
     p_pln.add_argument("--db", type=Path, default=None, help="DuckDB path.")
     p_pln.add_argument(
+        "--mode",
+        choices=("static", "dynamic"),
+        default="static",
+        help="Planning mode: static tier or dynamic risk/failure.",
+    )
+    p_pln.add_argument(
         "--tier",
         choices=("tier-1", "tier-2", "tier-3"),
         default="tier-1",
         help="Execution tier.",
+    )
+    p_pln.add_argument(
+        "--budget-ms",
+        type=int,
+        default=None,
+        help="Optional millisecond budget override for dynamic mode.",
+    )
+    p_pln.add_argument(
+        "--pin-flaky",
+        action="store_true",
+        help="Pin historically flaky tests in dynamic mode.",
+    )
+    p_pln.add_argument(
+        "--exclude-slow",
+        action="store_true",
+        help="Exclude slow-marked tests in dynamic mode.",
     )
     p_pln.add_argument(
         "--changed",
@@ -1481,7 +2388,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_pln.add_argument("--repo", type=str, default=None, help="Repo name.")
     p_pln.add_argument(
         "--format",
-        choices=("text", "json"),
+        choices=("text", "json", "markdown"),
         default="json",
         help="Output format.",
     )
