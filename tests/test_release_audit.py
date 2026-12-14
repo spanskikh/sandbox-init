@@ -31,7 +31,7 @@ def _seed_mini_workspace(base: Path, *, version: str = "0.10.0") -> Path:
         "# Releases\n\n## Release v0.10.0\n- Covers CR-028, BUG-001, CAPA-001, and FEAT-001.\n",
         encoding="utf-8",
     )
-    (spanskikh / "docs" / "DEFECTS_AND_CAPA.md").write_text(
+    (spanskikh / "docs" / "BACKLOG.md").write_text(
         "# Defects\n\n## Summary Matrix\n- BUG-001: Fixed.\n\n"
         "## Detailed Records\n- BUG-001 details and CAPA-001.\n\n"
         "## Feature Backlog (FEAT-XXX)\n- FEAT-001: Audit CLI.\n",
@@ -323,7 +323,7 @@ def _seed_sdlc_workspace(
     (spanskikh / "docs" / "PRODUCT_GUIDE.md").write_text(
         "# Product Guide\n\nOperator workflows.\n", encoding="utf-8"
     )
-    (spanskikh / "docs" / "DEFECTS_AND_CAPA.md").write_text(
+    (spanskikh / "docs" / "BACKLOG.md").write_text(
         "# Defects\n\n"
         "## Summary Matrix\n\n"
         "| Defect ID | Repo | Severity | Status | Summary | Root Cause | CAPA |\n"
@@ -343,7 +343,7 @@ def _seed_sdlc_workspace(
         "Engineering readiness evidence; not legal advice or certification.\n"
         "Explicitly separates SDLC controls from runtime operator duties.\n\n"
         "## EU AI Act Article 9 (Risk Management)\n"
-        "- Mapped to DEFECTS_AND_CAPA.md and CAPA-014.\n\n"
+        "- Mapped to BACKLOG.md and CAPA-014.\n\n"
         "## EU AI Act Article 12 (Record-Keeping)\n"
         "- Mapped to DuckDB audit logs and run_logged.sh.\n\n"
         "## EU AI Act Article 14 (Human Oversight)\n"
@@ -523,7 +523,7 @@ def test_sdlc_conformance_rejects_non_contiguous_capa_or_open_bug(
     ws_gap = _seed_sdlc_workspace(
         tmp_path / "gap", version="1.0.0", create_symlinks=False
     )
-    (ws_gap / "spanskikh" / "docs" / "DEFECTS_AND_CAPA.md").write_text(
+    (ws_gap / "spanskikh" / "docs" / "BACKLOG.md").write_text(
         "# Defects\n\n"
         "## Summary Matrix\n\n"
         "| Defect ID | Repo | Severity | Status | Summary | Root Cause | CAPA |\n"
@@ -551,7 +551,7 @@ def test_sdlc_conformance_rejects_non_contiguous_capa_or_open_bug(
     ws_open = _seed_sdlc_workspace(
         tmp_path / "open_bug", version="1.0.0", create_symlinks=False
     )
-    (ws_open / "spanskikh" / "docs" / "DEFECTS_AND_CAPA.md").write_text(
+    (ws_open / "spanskikh" / "docs" / "BACKLOG.md").write_text(
         "# Defects\n\n"
         "## Summary Matrix\n\n"
         "| Defect ID | Repo | Severity | Status | Summary | Root Cause | CAPA |\n"

@@ -461,9 +461,9 @@ def check_governance_sync(
     projects_root: Path,
     repo_dirs: Sequence[Path],
 ) -> list[AuditViolation]:
-    """Enforce CAPA-010/012 DEFECTS_AND_CAPA.md and RELEASES.md <-> CHANGELOG sync."""
+    """Enforce CAPA-010/012 BACKLOG.md and RELEASES.md <-> CHANGELOG sync."""
     spanskikh_dir = projects_root / "spanskikh"
-    capa_doc = spanskikh_dir / "docs" / "DEFECTS_AND_CAPA.md"
+    capa_doc = spanskikh_dir / "docs" / "BACKLOG.md"
     releases_doc = spanskikh_dir / "RELEASES.md"
     if not capa_doc.is_file() or not releases_doc.is_file():
         return []
@@ -484,7 +484,7 @@ def check_governance_sync(
                 AuditViolation(
                     code=AuditViolationCode.UNREGISTERED_DEFECT_OR_CAPA,
                     repo="spanskikh",
-                    file="docs/DEFECTS_AND_CAPA.md",
+                    file="docs/BACKLOG.md",
                     detail=(f"{bug_id} must appear in both Summary Matrix and Detailed Records"),
                 )
             )
@@ -507,7 +507,7 @@ def check_governance_sync(
                         file=rel_file,
                         detail=(
                             f"{bug_id} referenced in {rel_file} is missing "
-                            "from docs/DEFECTS_AND_CAPA.md"
+                            "from docs/BACKLOG.md"
                         ),
                     )
                 )
@@ -520,7 +520,7 @@ def check_governance_sync(
                         file=rel_file,
                         detail=(
                             f"{capa_id} referenced in {rel_file} is missing "
-                            "from docs/DEFECTS_AND_CAPA.md"
+                            "from docs/BACKLOG.md"
                         ),
                     )
                 )
@@ -533,7 +533,7 @@ def check_governance_sync(
                         file=rel_file,
                         detail=(
                             f"{feat_id} referenced in {rel_file} is missing "
-                            "from docs/DEFECTS_AND_CAPA.md"
+                            "from docs/BACKLOG.md"
                         ),
                     )
                 )
@@ -613,7 +613,7 @@ def _check_contiguous_ids(
             AuditViolation(
                 code=AuditViolationCode.SDLC_CONFORMANCE_FAILURE,
                 repo="spanskikh",
-                file="docs/DEFECTS_AND_CAPA.md",
+                file="docs/BACKLOG.md",
                 detail=f"Duplicate {prefix}-NNN entries detected",
             )
         )
@@ -623,7 +623,7 @@ def _check_contiguous_ids(
             AuditViolation(
                 code=AuditViolationCode.SDLC_CONFORMANCE_FAILURE,
                 repo="spanskikh",
-                file="docs/DEFECTS_AND_CAPA.md",
+                file="docs/BACKLOG.md",
                 detail=f"No {prefix}-NNN entries found in registry",
             )
         )
@@ -636,7 +636,7 @@ def _check_contiguous_ids(
             AuditViolation(
                 code=AuditViolationCode.SDLC_CONFORMANCE_FAILURE,
                 repo="spanskikh",
-                file="docs/DEFECTS_AND_CAPA.md",
+                file="docs/BACKLOG.md",
                 detail=f"Non-contiguous {prefix} IDs; missing {missing}",
             )
         )
@@ -741,7 +741,7 @@ def check_sdlc_conformance(
         "DEVPROCESS.md",
         "GEMINI.md",
         "docs/PRODUCT_GUIDE.md",
-        "docs/DEFECTS_AND_CAPA.md",
+        "docs/BACKLOG.md",
         "docs/releases/v0.10.2-retrospective.md",
         "docs/releases/v1.0.0-refine.md",
         "scripts/create-audit-bundle.sh",
@@ -781,7 +781,7 @@ def check_sdlc_conformance(
                 )
             )
 
-    capa_path = spanskikh_dir / "docs" / "DEFECTS_AND_CAPA.md"
+    capa_path = spanskikh_dir / "docs" / "BACKLOG.md"
     if capa_path.is_file():
         capa_text = capa_path.read_text(encoding="utf-8")
         violations.extend(_check_contiguous_ids("CAPA", CAPA_H3_RE.findall(capa_text)))
@@ -800,7 +800,7 @@ def check_sdlc_conformance(
                         AuditViolation(
                             code=AuditViolationCode.SDLC_CONFORMANCE_FAILURE,
                             repo="spanskikh",
-                            file="docs/DEFECTS_AND_CAPA.md",
+                            file="docs/BACKLOG.md",
                             detail=f"Open bug status in matrix: {status_clean}",
                         )
                     )
@@ -813,7 +813,7 @@ def check_sdlc_conformance(
                     AuditViolation(
                         code=AuditViolationCode.SDLC_CONFORMANCE_FAILURE,
                         repo="spanskikh",
-                        file="docs/DEFECTS_AND_CAPA.md",
+                        file="docs/BACKLOG.md",
                         detail=f"Open defect status in records: {clean}",
                     )
                 )
