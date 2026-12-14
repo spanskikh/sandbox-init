@@ -52,6 +52,34 @@ class RepoManifestEntry(BaseModel):
         return values
 
 
+class RiskRegisterEntry(BaseModel):
+    """FMEA-style Risk Register entry governing dynamic RPN prioritization."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    risk_id: str = Field(pattern=r"^RSK-\d{3}$")
+    repo: str = Field(min_length=1)
+    module_patterns: tuple[str, ...] = Field(min_length=1)
+    tags: tuple[str, ...] = Field(default_factory=tuple)
+    severity: int = Field(ge=1, le=10)
+    occurrence: int = Field(ge=1, le=10)
+    detection: int = Field(ge=1, le=10)
+    rpn: int = Field(ge=1, le=1000)
+    description: str = Field(min_length=1, max_length=160)
+
+    @field_validator("module_patterns", "tags")
+    @classmethod
+    def _validate_nonempty_unique(
+        cls, values: tuple[str, ...]
+    ) -> tuple[str, ...]:
+        """Ensure pattern and tag tuples are non-empty and duplicate-free."""
+        if any(not item.strip() for item in values):
+            raise ValueError("Pattern/tag entries must be non-empty strings")
+        if len(values) != len(set(values)):
+            raise ValueError("Pattern/tag entries must be unique")
+        return values
+
+
 class ClusterManifest(BaseModel):
     """Canonical machine-readable cluster SSoT manifest (CR-046 / CAPA-020)."""
 
@@ -67,6 +95,7 @@ class ClusterManifest(BaseModel):
     total_disjoint_tools: int = Field(ge=0)
     total_offline_tests: int = Field(ge=0)
     execution_tiers: dict[str, ExecutionTierSpec] | None = None
+    risk_register: tuple[RiskRegisterEntry, ...] = Field(default_factory=tuple)
 
     @field_validator("redteam_families", "uat_scenarios", "golden_scenarios")
     @classmethod
@@ -218,6 +247,45 @@ def verify_manifest_z3(manifest: ClusterManifest) -> ManifestVerificationResult:
                     "inv_tier3_full_suite",
                     z3.BoolVal(t3_ok),
                     "tier-3 must require_full_suite with full_cluster and null budget",
+                )
+            )
+
+    if manifest.risk_register:
+        # INVARIANT: Risk IDs must be unique, RPN = S*O*D, and repo known.
+        risk_ids = [entry.risk_id for entry in manifest.risk_register]
+        invariants.append(
+            (
+                "inv_risk_ids_unique",
+                z3.BoolVal(len(risk_ids) == len(set(risk_ids))),
+                f"Duplicate risk_id detected in risk_register: {risk_ids}",
+            )
+        )
+        for entry in sorted(manifest.risk_register, key=lambda e: e.risk_id):
+            expected_rpn = entry.severity * entry.occurrence * entry.detection
+            invariants.append(
+                (
+                    f"inv_risk_rpn_exact_{entry.risk_id}",
+                    (
+                        z3.IntVal(entry.severity)
+                        * z3.IntVal(entry.occurrence)
+                        * z3.IntVal(entry.detection)
+                        == z3.IntVal(entry.rpn)
+                    ),
+                    (
+                        f"Risk {entry.risk_id} rpn={entry.rpn} != "
+                        f"S*O*D={expected_rpn}"
+                    ),
+                )
+            )
+            repo_known = entry.repo == "*" or entry.repo in manifest.repos
+            invariants.append(
+                (
+                    f"inv_risk_repo_known_{entry.risk_id}",
+                    z3.BoolVal(repo_known),
+                    (
+                        f"Risk {entry.risk_id} references unknown repo "
+                        f"{entry.repo!r}"
+                    ),
                 )
             )
 

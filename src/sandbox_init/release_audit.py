@@ -3,10 +3,12 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -14,6 +16,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Literal
 
+import duckdb
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from sandbox_init.manifest import (
@@ -176,6 +179,13 @@ TEMPLATE_STUB_RE = re.compile(
     r"`project-name`|Initial\s+baseline\s+pending",
     re.IGNORECASE,
 )
+SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+CHANGELOG_SEMVER_HEADER_RE = re.compile(
+    r"^## \[(\d+\.\d+\.\d+)\]", re.MULTILINE
+)
+RELEASES_SEMVER_HEADER_RE = re.compile(
+    r"^## Release `v(\d+\.\d+\.\d+)`", re.MULTILINE
+)
 
 
 class AuditViolationCode(StrEnum):
@@ -193,6 +203,7 @@ class AuditViolationCode(StrEnum):
     COMPLIANCE_MATRIX_GAP = "COMPLIANCE_MATRIX_GAP"
     GOAL_TRACEABILITY_GAP = "GOAL_TRACEABILITY_GAP"
     MANIFEST_DRIFT = "MANIFEST_DRIFT"
+    FULL_REGRESSION_GATE_FAILURE = "FULL_REGRESSION_GATE_FAILURE"
 
 
 class AuditViolation(BaseModel):
@@ -221,6 +232,8 @@ class ReleaseAuditReport(BaseModel):
     target_version: str | None = None
     repo_versions_checked: dict[str, str] = Field(default_factory=dict)
     checked_phase_logs: list[str] = Field(default_factory=list)
+    full_regression_checked: bool = False
+    major_bump_detected: list[str] = Field(default_factory=list)
     violations: list[AuditViolation] = Field(default_factory=list)
 
 
@@ -256,7 +269,15 @@ def resolve_expected_repo_version(
         return repo_versions[repo_name]
     if target_version is None:
         return None
-    if all_repos and repo_versions is None and target_version == "1.0.0":
+    cohort_anchors = {
+        "1.0.0",
+        _CLUSTER_MANIFEST.repos["spanskikh"].version,
+        _CLUSTER_MANIFEST.repos["sandbox-init"].version,
+    }
+    if all_repos and repo_versions is None and target_version in cohort_anchors:
+        entry = _CLUSTER_MANIFEST.repos.get(repo_name)
+        if entry is not None:
+            return entry.version
         return DEFAULT_REPO_VERSION_OVERRIDES.get(repo_name, target_version)
     return target_version
 
@@ -1047,6 +1068,351 @@ def check_goal_traceability(repo_dirs: Sequence[Path]) -> list[AuditViolation]:
     return violations
 
 
+def _parse_semver(version_str: str) -> tuple[int, int, int] | None:
+    """Parse strict X.Y.Z SemVer string into an integer triple."""
+    match = SEMVER_RE.match(version_str.strip())
+    if match is None:
+        return None
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+
+
+def _extract_init_dunder_version(
+    repo_dir: Path, repo_name: str
+) -> tuple[str, str] | None:
+    """Extract static __version__ string from src/<pkg>/__init__.py via AST."""
+    pkg_name = repo_name.replace("-", "_")
+    rel_path = f"src/{pkg_name}/__init__.py"
+    init_file = repo_dir / rel_path
+    if not init_file.is_file():
+        return None
+    try:
+        tree = ast.parse(
+            init_file.read_text(encoding="utf-8"), filename=rel_path
+        )
+    except (SyntaxError, OSError):
+        return None
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                if (
+                    isinstance(target, ast.Name)
+                    and target.id == "__version__"
+                    and isinstance(stmt.value, ast.Constant)
+                    and isinstance(stmt.value.value, str)
+                ):
+                    return rel_path, stmt.value.value
+        elif (
+            isinstance(stmt, ast.AnnAssign)
+            and isinstance(stmt.target, ast.Name)
+            and stmt.target.id == "__version__"
+            and isinstance(stmt.value, ast.Constant)
+            and isinstance(stmt.value.value, str)
+        ):
+            return rel_path, stmt.value.value
+    return None
+
+
+def _extract_changelog_top_semver(repo_dir: Path) -> str | None:
+    """Extract first SemVer ## [X.Y.Z] header from repo CHANGELOG.md."""
+    changelog_path = repo_dir / "CHANGELOG.md"
+    if not changelog_path.is_file():
+        return None
+    text = changelog_path.read_text(encoding="utf-8")
+    match = CHANGELOG_SEMVER_HEADER_RE.search(text)
+    return match.group(1) if match is not None else None
+
+
+def _latest_git_semver_tag(
+    repo_dir: Path,
+) -> tuple[str, tuple[int, int, int]] | None:
+    """Return highest SemVer vX.Y.Z Git tag for repo_dir, or None."""
+    if not (repo_dir / ".git").exists() or shutil.which("git") is None:
+        return None
+    proc = subprocess.run(
+        ["git", "tag", "--list", "v*", "--sort=-v:refname"],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    for raw in proc.stdout.splitlines():
+        cand = raw.strip().lstrip("v")
+        parsed = _parse_semver(cand)
+        if parsed is not None:
+            return cand, parsed
+    return None
+
+
+def _latest_releases_md_semver(
+    projects_root: Path,
+) -> tuple[str, tuple[int, int, int]] | None:
+    """Return top SemVer header from spanskikh/RELEASES.md, or None."""
+    rel_file = projects_root / "spanskikh" / "RELEASES.md"
+    if not rel_file.is_file():
+        return None
+    text = rel_file.read_text(encoding="utf-8")
+    match = RELEASES_SEMVER_HEADER_RE.search(text)
+    if match is None:
+        return None
+    parsed = _parse_semver(match.group(1))
+    if parsed is None:
+        return None
+    return match.group(1), parsed
+
+
+def _connect_telemetry_readonly(
+    db_path: Path,
+    *,
+    max_attempts: int = 8,
+    base_delay_s: float = 0.02,
+) -> duckdb.DuckDBPyConnection:
+    """Open DuckDB telemetry database strictly read-only with lock retry."""
+    for attempt in range(max_attempts):
+        try:
+            return duckdb.connect(str(db_path), read_only=True)
+        except duckdb.IOException:
+            if attempt + 1 >= max_attempts:
+                raise
+            time.sleep(base_delay_s * (attempt + 1))
+    msg = f"Failed to open DuckDB telemetry DB: {db_path.name}"
+    raise duckdb.IOException(msg)
+
+
+def detect_major_version_bumps(
+    projects_root: Path,
+    manifest: ClusterManifest,
+    *,
+    target_version: str | None = None,
+    repo_versions: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Detect pending major bumps comparing manifest vs Git tags / RELEASES.
+
+    Args:
+        projects_root: Workspace root containing cluster repositories.
+        manifest: Validated ClusterManifest SSoT.
+        target_version: Optional explicit CLI target version.
+        repo_versions: Optional explicit per-repo version overrides.
+
+    Returns:
+        Sorted list of 'repo:prev->target' descriptors for pending major bumps.
+    """
+    bumps: list[str] = []
+    rel_top = _latest_releases_md_semver(projects_root)
+
+    for rname in sorted(manifest.repos):
+        target_str = (
+            repo_versions[rname]
+            if repo_versions is not None and rname in repo_versions
+            else manifest.repos[rname].version
+        )
+        target_sv = _parse_semver(target_str)
+        if target_sv is None:
+            continue
+
+        repo_dir = projects_root / rname
+        git_hit = _latest_git_semver_tag(repo_dir)
+        if git_hit is not None:
+            prev_str, prev_sv = git_hit
+            if target_sv[0] > prev_sv[0]:
+                bumps.append(f"{rname}:{prev_str}->{target_str}")
+        elif rname == "spanskikh" and rel_top is not None:
+            # NOTE: Fallback to RELEASES.md for hub when .git is absent.
+            prev_str, prev_sv = rel_top
+            if target_sv[0] > prev_sv[0]:
+                bumps.append(f"{rname}:{prev_str}->{target_str}")
+
+    if target_version is not None and rel_top is not None:
+        t_sv = _parse_semver(target_version)
+        prev_str, prev_sv = rel_top
+        if t_sv is not None and t_sv[0] > prev_sv[0]:
+            bumps.append(f"cluster:{prev_str}->{target_version}")
+
+    return sorted(set(bumps))
+
+
+def check_full_regression_gate(
+    projects_root: Path,
+    manifest: ClusterManifest,
+    *,
+    telemetry_db: Path | None = None,
+    tier: ExecutionTierName = "tier-3",
+) -> list[AuditViolation]:
+    """Enforce CAPA-024 100% tier-3 DuckDB regression across all manifest repos.
+
+    Args:
+        projects_root: Workspace root containing cluster repositories.
+        manifest: Validated ClusterManifest declaring repo test floors.
+        telemetry_db: Optional explicit path to test_telemetry.duckdb.
+        tier: Execution tier passed to release_audit (must be 'tier-3').
+
+    Returns:
+        List of FULL_REGRESSION_GATE_FAILURE violations (empty when green).
+    """
+    violations: list[AuditViolation] = []
+    if tier != "tier-3":
+        violations.append(
+            AuditViolation(
+                code=AuditViolationCode.FULL_REGRESSION_GATE_FAILURE,
+                repo="cluster",
+                file="test_telemetry.duckdb",
+                detail=(
+                    f"Full-regression gate requires tier-3 (got {tier!r})"
+                ),
+            )
+        )
+
+    if telemetry_db is not None:
+        db_path = Path(telemetry_db).expanduser()
+    else:
+        env_raw = (
+            os.environ.get("TEST_TELEMETRY_DB", "").strip()
+            or os.environ.get("TEST_TELEMETRY_DB_PATH", "").strip()
+        )
+        db_path = (
+            Path(env_raw).expanduser()
+            if env_raw
+            else projects_root / "tmp" / "test_telemetry.duckdb"
+        )
+
+    if not db_path.is_file():
+        violations.append(
+            AuditViolation(
+                code=AuditViolationCode.FULL_REGRESSION_GATE_FAILURE,
+                repo="cluster",
+                file=db_path.name,
+                detail=f"Missing DuckDB telemetry database: {db_path.name}",
+            )
+        )
+        return violations
+
+    try:
+        conn = _connect_telemetry_readonly(db_path)
+    except duckdb.Error as exc:
+        violations.append(
+            AuditViolation(
+                code=AuditViolationCode.FULL_REGRESSION_GATE_FAILURE,
+                repo="cluster",
+                file=db_path.name,
+                detail=f"Unable to read telemetry DB: {type(exc).__name__}",
+            )
+        )
+        return violations
+
+    try:
+        # INVARIANT: Pick latest run overall per repo so dynamic cannot mask t3.
+        rows = conn.execute(
+            """
+            SELECT repo, run_id, git_sha, tier,
+                   test_count, failed_count, total_duration_ms
+            FROM (
+                SELECT
+                    repo, run_id, git_sha, tier,
+                    test_count, failed_count, total_duration_ms,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY repo
+                        ORDER BY recorded_at DESC, run_id DESC
+                    ) AS rn
+                FROM test_runs
+            )
+            WHERE rn = 1
+            ORDER BY repo ASC
+            """
+        ).fetchall()
+    except duckdb.Error as exc:
+        violations.append(
+            AuditViolation(
+                code=AuditViolationCode.FULL_REGRESSION_GATE_FAILURE,
+                repo="cluster",
+                file=db_path.name,
+                detail=f"Telemetry SQL query failed: {type(exc).__name__}",
+            )
+        )
+        return violations
+    finally:
+        conn.close()
+
+    latest_by_repo = {
+        str(r[0]): (
+            str(r[1]),
+            str(r[2]),
+            str(r[3]),
+            int(r[4]),
+            int(r[5]),
+            int(r[6]),
+        )
+        for r in rows
+    }
+
+    total_tier3_tests = 0
+    for rname in sorted(manifest.repos):
+        floor = manifest.repos[rname].offline_test_count
+        hit = latest_by_repo.get(rname)
+        if hit is None:
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.FULL_REGRESSION_GATE_FAILURE,
+                    repo=rname,
+                    file=db_path.name,
+                    detail=f"No test_runs telemetry recorded for {rname}",
+                )
+            )
+            continue
+        run_id, _sha, run_tier, test_cnt, fail_cnt, _dur = hit
+        if run_tier != "tier-3":
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.FULL_REGRESSION_GATE_FAILURE,
+                    repo=rname,
+                    file=db_path.name,
+                    detail=(
+                        f"Latest run {run_id} tier={run_tier!r}; "
+                        "requires 'tier-3'"
+                    ),
+                )
+            )
+        if fail_cnt > 0:
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.FULL_REGRESSION_GATE_FAILURE,
+                    repo=rname,
+                    file=db_path.name,
+                    detail=(
+                        f"Latest run {run_id} failed_count={fail_cnt} > 0"
+                    ),
+                )
+            )
+        if test_cnt < floor:
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.FULL_REGRESSION_GATE_FAILURE,
+                    repo=rname,
+                    file=db_path.name,
+                    detail=(
+                        f"Latest run {run_id} test_count={test_cnt} "
+                        f"< floor {floor}"
+                    ),
+                )
+            )
+        if run_tier == "tier-3" and fail_cnt == 0:
+            total_tier3_tests += test_cnt
+
+    if total_tier3_tests < manifest.total_offline_tests:
+        violations.append(
+            AuditViolation(
+                code=AuditViolationCode.FULL_REGRESSION_GATE_FAILURE,
+                repo="cluster",
+                file=db_path.name,
+                detail=(
+                    f"Green tier-3 total {total_tier3_tests} < "
+                    f"manifest baseline {manifest.total_offline_tests}"
+                ),
+            )
+        )
+    return violations
+
+
 def _collect_repo_offline_pytest_count(repo_dir: Path, repo_name: str) -> int | None:
     """Return offline pytest collected item count for repo_dir, or None on failure."""
     venv_py = repo_dir / ".venv" / "bin" / "python"
@@ -1170,6 +1536,45 @@ def check_cluster_manifest(
                         ),
                     )
                 )
+        dunder_hit = _extract_init_dunder_version(rdir, rname)
+        if dunder_hit is not None:
+            init_rel, init_ver = dunder_hit
+            if init_ver != entry.version:
+                violations.append(
+                    AuditViolation(
+                        code=AuditViolationCode.MANIFEST_DRIFT,
+                        repo=rname,
+                        file=init_rel,
+                        detail=(
+                            f"__version__ {init_ver!r} != "
+                            f"manifest {entry.version!r}"
+                        ),
+                    )
+                )
+        changelog_path = rdir / "CHANGELOG.md"
+        if changelog_path.is_file():
+            top_ver = _extract_changelog_top_semver(rdir)
+            if top_ver is None:
+                violations.append(
+                    AuditViolation(
+                        code=AuditViolationCode.MANIFEST_DRIFT,
+                        repo=rname,
+                        file="CHANGELOG.md",
+                        detail="CHANGELOG.md missing SemVer release header",
+                    )
+                )
+            elif top_ver != entry.version:
+                violations.append(
+                    AuditViolation(
+                        code=AuditViolationCode.MANIFEST_DRIFT,
+                        repo=rname,
+                        file="CHANGELOG.md",
+                        detail=(
+                            f"CHANGELOG.md top {top_ver!r} != "
+                            f"manifest {entry.version!r}"
+                        ),
+                    )
+                )
         if (rdir / "tests").is_dir():
             pytest_targets.append((rname, rdir, entry.offline_test_count))
 
@@ -1226,8 +1631,10 @@ def run_release_audit(
     check_goals: bool = False,
     check_manifest: bool = False,
     tier: ExecutionTierName = "tier-3",
+    require_full_regression: bool = False,
+    telemetry_db: Path | None = None,
 ) -> ReleaseAuditReport:
-    """Execute pre-release hygiene, CAPA-007..018, SDLC, and goal audits."""
+    """Execute pre-release hygiene, CAPA-007..025, SDLC, and goal audits."""
     base_repo = (DEFAULT_REPO_ROOT if repo_root is None else repo_root).resolve()
     resolved_projects = (base_repo.parent if projects_root is None else projects_root).resolve()
 
@@ -1286,6 +1693,50 @@ def run_release_audit(
             check_cluster_manifest(resolved_projects, repo_root=base_repo)
         )
 
+    loaded_manifest: ClusterManifest | None = None
+    manifest_file = resolved_projects / "spanskikh" / "cluster_manifest.json"
+    if manifest_file.is_file():
+        try:
+            raw_m = json.loads(manifest_file.read_text(encoding="utf-8"))
+            loaded_manifest = ClusterManifest.model_validate(raw_m)
+        except (json.JSONDecodeError, ValidationError, ValueError):
+            loaded_manifest = None
+
+    major_bumps: list[str] = []
+    if loaded_manifest is not None and (
+        check_manifest
+        or require_full_regression
+        or target_version is not None
+    ):
+        major_bumps = detect_major_version_bumps(
+            resolved_projects,
+            loaded_manifest,
+            target_version=target_version,
+            repo_versions=repo_versions,
+        )
+
+    full_regression_checked = False
+    if require_full_regression or bool(major_bumps):
+        full_regression_checked = True
+        if loaded_manifest is None:
+            violations.append(
+                AuditViolation(
+                    code=AuditViolationCode.FULL_REGRESSION_GATE_FAILURE,
+                    repo="spanskikh",
+                    file="cluster_manifest.json",
+                    detail="Valid cluster_manifest.json required for CAPA-024",
+                )
+            )
+        else:
+            violations.extend(
+                check_full_regression_gate(
+                    resolved_projects,
+                    loaded_manifest,
+                    telemetry_db=telemetry_db,
+                    tier=tier,
+                )
+            )
+
     checked_logs, log_v = check_phase_logs(resolved_projects, repo_dirs, check_phase_log_specs)
     violations.extend(log_v)
 
@@ -1310,6 +1761,8 @@ def run_release_audit(
         target_version=target_version,
         repo_versions_checked=checked_versions,
         checked_phase_logs=checked_logs,
+        full_regression_checked=full_regression_checked,
+        major_bump_detected=major_bumps,
         violations=violations,
     )
 
@@ -1412,6 +1865,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Execution tier label (default: tier-3 full release gate).",
     )
     parser.add_argument(
+        "--require-full-regression",
+        action="store_true",
+        help="Enforce CAPA-024 full tier-3 DuckDB regression across all repos.",
+    )
+    parser.add_argument(
+        "--telemetry-db",
+        type=Path,
+        default=None,
+        help="Optional path to test_telemetry.duckdb for CAPA-024 gate.",
+    )
+    parser.add_argument(
         "--format",
         choices=("json", "summary"),
         default="json",
@@ -1440,6 +1904,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         check_goals=bool(args.check_goals),
         check_manifest=bool(args.check_manifest),
         tier=args.tier,
+        require_full_regression=bool(args.require_full_regression),
+        telemetry_db=args.telemetry_db,
     )
 
     if args.format == "summary":
