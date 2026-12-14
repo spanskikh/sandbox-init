@@ -7,8 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from sandbox_init import business_uat
 from sandbox_init.business_uat import (
     ALL_UAT_SCENARIOS,
+    BusinessUatReport,
     main,
     run_business_uat_suite,
     verify_product_guide_traceability,
@@ -22,18 +24,12 @@ RUNNER_SCRIPT = REPO_ROOT / "scripts" / "run_business_uat.sh"
 CLUSTER_MANIFEST = load_cluster_manifest()
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_business_uat_all_seven_scenarios_pass_and_persist_to_duckdb(
-    tmp_path: Path,
+    session_business_uat_run: tuple[BusinessUatReport, Path],
 ) -> None:
-    uat_db = tmp_path / "business_uat.duckdb"
-    report = await run_business_uat_suite(
-        scenario="all",
-        suite_id="test_cr031_full",
-        scratch_dir=tmp_path / "scratch",
-        audit_db_path=uat_db,
-        deterministic_trace=True,
-    )
+    report, uat_db = session_business_uat_run
     expected_uat_count = len(CLUSTER_MANIFEST.uat_scenarios)
     assert report.passed is True
     assert report.total_scenarios == expected_uat_count
@@ -125,10 +121,40 @@ async def test_business_uat_all_seven_scenarios_pass_and_persist_to_duckdb(
     assert all(r["passed"] is True for r in rows)
 
 
+@pytest.mark.slow
 def test_business_uat_cli_and_runner_script_dry_run(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    session_business_uat_run: tuple[BusinessUatReport, Path],
 ) -> None:
+    session_report, _ = session_business_uat_run
+    by_id = {str(sc.uat_id): sc for sc in session_report.scenarios}
+
+    async def _slice_uat(
+        *,
+        scenario: str = "all",
+        suite_id: str = "default",
+        **kwargs: object,
+    ) -> BusinessUatReport:
+        selected = (
+            list(session_report.scenarios)
+            if scenario == "all"
+            else [by_id[scenario]]
+        )
+        return BusinessUatReport(
+            suite_id=suite_id,
+            passed=all(sc.passed for sc in selected),
+            total_scenarios=len(selected),
+            passed_scenarios=sum(1 for sc in selected if sc.passed),
+            failed_scenarios=sum(1 for sc in selected if not sc.passed),
+            product_guide_path=session_report.product_guide_path,
+            product_guide_verified=session_report.product_guide_verified,
+            product_guide_status=session_report.product_guide_status,
+            scenarios=selected,
+        )
+
+    monkeypatch.setattr(business_uat, "run_business_uat_suite", _slice_uat)
     db_file = tmp_path / "cli_uat.duckdb"
     rc_sum = main(
         [

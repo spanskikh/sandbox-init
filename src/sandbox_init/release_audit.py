@@ -9,8 +9,10 @@ import subprocess
 import sys
 import tomllib
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from enum import StrEnum
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -204,6 +206,9 @@ class AuditViolation(BaseModel):
     detail: str
 
 
+ExecutionTierName = Literal["tier-1", "tier-2", "tier-3"]
+
+
 class ReleaseAuditReport(BaseModel):
     """Aggregated pre-release hygiene, governance, and CAPA-009 audit report."""
 
@@ -212,6 +217,7 @@ class ReleaseAuditReport(BaseModel):
     passed: bool
     repos_audited: list[str]
     files_scanned: int = Field(ge=0)
+    execution_tier: ExecutionTierName = "tier-3"
     target_version: str | None = None
     repo_versions_checked: dict[str, str] = Field(default_factory=dict)
     checked_phase_logs: list[str] = Field(default_factory=list)
@@ -1143,6 +1149,7 @@ def check_cluster_manifest(
                     )
                 )
 
+    pytest_targets: list[tuple[str, Path, int]] = []
     for rname in sorted(manifest.repos):
         entry = manifest.repos[rname]
         rdir = projects_root / rname
@@ -1164,7 +1171,20 @@ def check_cluster_manifest(
                     )
                 )
         if (rdir / "tests").is_dir():
-            collected = _collect_repo_offline_pytest_count(rdir, rname)
+            pytest_targets.append((rname, rdir, entry.offline_test_count))
+
+    if pytest_targets:
+        workers = min(len(pytest_targets), 7)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            collected_counts = list(
+                pool.map(
+                    lambda item: _collect_repo_offline_pytest_count(item[1], item[0]),
+                    pytest_targets,
+                )
+            )
+        for (rname, _rdir, expected_cnt), collected in zip(
+            pytest_targets, collected_counts, strict=True
+        ):
             if collected is None:
                 violations.append(
                     AuditViolation(
@@ -1174,7 +1194,7 @@ def check_cluster_manifest(
                         detail="Pytest collection failed during manifest check",
                     )
                 )
-            elif collected < entry.offline_test_count:
+            elif collected < expected_cnt:
                 violations.append(
                     AuditViolation(
                         code=AuditViolationCode.MANIFEST_DRIFT,
@@ -1182,7 +1202,7 @@ def check_cluster_manifest(
                         file="tests",
                         detail=(
                             f"Pytest collected {collected} < "
-                            f"manifest baseline {entry.offline_test_count}"
+                            f"manifest baseline {expected_cnt}"
                         ),
                     )
                 )
@@ -1205,6 +1225,7 @@ def run_release_audit(
     check_compliance_doc: bool = False,
     check_goals: bool = False,
     check_manifest: bool = False,
+    tier: ExecutionTierName = "tier-3",
 ) -> ReleaseAuditReport:
     """Execute pre-release hygiene, CAPA-007..018, SDLC, and goal audits."""
     base_repo = (DEFAULT_REPO_ROOT if repo_root is None else repo_root).resolve()
@@ -1285,6 +1306,7 @@ def run_release_audit(
         passed=not violations,
         repos_audited=audited_names,
         files_scanned=total_files,
+        execution_tier=tier,
         target_version=target_version,
         repo_versions_checked=checked_versions,
         checked_phase_logs=checked_logs,
@@ -1384,6 +1406,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Verify cluster_manifest.json schema, Z3 proof, versions & pytest.",
     )
     parser.add_argument(
+        "--tier",
+        choices=("tier-1", "tier-2", "tier-3"),
+        default="tier-3",
+        help="Execution tier label (default: tier-3 full release gate).",
+    )
+    parser.add_argument(
         "--format",
         choices=("json", "summary"),
         default="json",
@@ -1411,6 +1439,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         check_compliance_doc=bool(args.check_compliance_doc),
         check_goals=bool(args.check_goals),
         check_manifest=bool(args.check_manifest),
+        tier=args.tier,
     )
 
     if args.format == "summary":

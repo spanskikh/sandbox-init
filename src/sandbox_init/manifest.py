@@ -13,9 +13,21 @@ import z3
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 RepoRole = Literal["governance_hub", "orchestrator_mcp", "product_mcp"]
+TierMode = Literal["ast_risk_budget", "full_cluster"]
 
 _FALLBACK_MANIFEST_PATH = Path(__file__).resolve().parent / "_fallback_manifest.json"
 _SEMVER_PATTERN = r"^\d+\.\d+\.\d+$"
+
+
+class ExecutionTierSpec(BaseModel):
+    """Deterministic test execution tier budget and selection contract."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    label: str = Field(min_length=1)
+    max_budget_ms: int | None = Field(default=None, ge=1)
+    selection_mode: TierMode
+    require_full_suite: bool = False
 
 
 class RepoManifestEntry(BaseModel):
@@ -54,6 +66,7 @@ class ClusterManifest(BaseModel):
     golden_scenarios: tuple[str, ...] = Field(min_length=1)
     total_disjoint_tools: int = Field(ge=0)
     total_offline_tests: int = Field(ge=0)
+    execution_tiers: dict[str, ExecutionTierSpec] | None = None
 
     @field_validator("redteam_families", "uat_scenarios", "golden_scenarios")
     @classmethod
@@ -101,6 +114,7 @@ class ManifestVerificationResult(BaseModel):
     violations: list[str] = Field(default_factory=list)
     total_disjoint_tools: int = Field(ge=0)
     total_offline_tests: int = Field(ge=0)
+    execution_tiers: dict[str, ExecutionTierSpec] | None = None
     repo_count: int = Field(ge=0)
 
 
@@ -161,6 +175,51 @@ def verify_manifest_z3(manifest: ClusterManifest) -> ManifestVerificationResult:
                 f"Duplicate MCP tool '{tool_name}' appears in {freq} repos",
             )
         )
+
+    if manifest.execution_tiers is not None:
+        tiers = manifest.execution_tiers
+        required_tiers = ("tier-1", "tier-2", "tier-3")
+        has_all = all(k in tiers for k in required_tiers)
+        invariants.append(
+            (
+                "inv_tier_keys_present",
+                z3.BoolVal(has_all),
+                "execution_tiers must declare tier-1, tier-2, and tier-3",
+            )
+        )
+        if has_all:
+            t1 = tiers["tier-1"]
+            t2 = tiers["tier-2"]
+            t3 = tiers["tier-3"]
+            b1 = t1.max_budget_ms
+            b2 = t2.max_budget_ms
+            order_expr = (
+                z3.And(
+                    z3.IntVal(0) < z3.IntVal(b1),
+                    z3.IntVal(b1) < z3.IntVal(b2),
+                )
+                if b1 is not None and b2 is not None
+                else z3.BoolVal(False)
+            )
+            invariants.append(
+                (
+                    "inv_tier_budget_order",
+                    order_expr,
+                    f"Invalid tier budgets: tier-1={b1}, tier-2={b2}",
+                )
+            )
+            t3_ok = (
+                t3.require_full_suite is True
+                and t3.selection_mode == "full_cluster"
+                and t3.max_budget_ms is None
+            )
+            invariants.append(
+                (
+                    "inv_tier3_full_suite",
+                    z3.BoolVal(t3_ok),
+                    "tier-3 must require_full_suite with full_cluster and null budget",
+                )
+            )
 
     solver = z3.Solver()
     solver.set(unsat_core=True)

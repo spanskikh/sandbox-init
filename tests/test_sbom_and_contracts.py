@@ -180,6 +180,7 @@ def test_cross_cluster_z3_budget_and_namespace_disjointness() -> None:
         assert actual_tools == set(svc.tools)
 
 
+@pytest.mark.slow
 def test_cyclonedx_sbom_reproducibility_and_hygiene(tmp_path: Path) -> None:
     cdx_bin = Path(sys.executable).parent / "cyclonedx-py"
     if not cdx_bin.is_file():

@@ -29,7 +29,7 @@ def test_manifest_loads_sibling_and_fallback_with_exact_totals(
     assert fallback.schema_version == "1.0.0"
     assert fallback.cluster_release == "CR-046"
     assert fallback.total_disjoint_tools == 28
-    assert fallback.total_offline_tests == 846
+    assert fallback.total_offline_tests == 863
     assert len(fallback.repos) == 7
     assert len(fallback.redteam_families) == 10
     assert fallback.redteam_cases == 50
@@ -54,7 +54,7 @@ def test_manifest_pydantic_extra_forbid_and_z3_invariants(
     assert ok.unsat_core == []
     assert ok.violations == []
     assert ok.total_disjoint_tools == 28
-    assert ok.total_offline_tests == 846
+    assert ok.total_offline_tests == 863
     assert ok.repo_count == 7
 
     raw: dict[str, Any] = manifest.model_dump(mode="json")

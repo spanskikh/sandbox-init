@@ -7,9 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from sandbox_init import orchestrator
 from sandbox_init.orchestrator import (
     HopRepo,
-    build_default_sat_payloads,
+    OrchestrationReport,
     build_unsat_payloads,
     main,
     run_supervisor_chain,
@@ -19,14 +20,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 RUNNER_SCRIPT = REPO_ROOT / "scripts" / "run_supervisor_chain.sh"
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
-async def test_supervisor_chain_end_to_end_sat(tmp_path: Path) -> None:
-    report = await run_supervisor_chain(
-        scenario="sat",
-        payloads=build_default_sat_payloads(),
-        scratch_dir=tmp_path,
-        short_circuit=True,
-    )
+async def test_supervisor_chain_end_to_end_sat(
+    session_sat_chain_report: OrchestrationReport,
+) -> None:
+    report = session_sat_chain_report
     assert report.overall_status == "SAT"
     assert report.short_circuited is False
     assert report.completed_hops == 6
@@ -56,6 +55,7 @@ async def test_supervisor_chain_end_to_end_sat(tmp_path: Path) -> None:
         assert hop.openinference_span_kind == "TOOL"
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("failing_hop", "expected_completed", "expected_tools_count"),
@@ -96,6 +96,7 @@ async def test_supervisor_chain_short_circuits_on_each_unsat_hop(
     assert len(last_hop.violations) >= 1
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_supervisor_chain_no_short_circuit_collects_all_verdicts(
     tmp_path: Path,
@@ -121,6 +122,7 @@ async def test_supervisor_chain_no_short_circuit_collects_all_verdicts(
     assert len(report.hops[1].violations) >= 1
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_supervisor_chain_fallback_when_siblings_missing(
     tmp_path: Path,
@@ -141,9 +143,24 @@ async def test_supervisor_chain_fallback_when_siblings_missing(
     assert "telemetry_verify_gate_occupancy" in report.hops[-1].discovered_tools
 
 
+@pytest.mark.slow
 def test_orchestrator_cli_and_runner_script_dry_run(
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    session_sat_chain_report: OrchestrationReport,
 ) -> None:
+    real_run = orchestrator.run_supervisor_chain
+    cache: dict[str, OrchestrationReport] = {"sat": session_sat_chain_report}
+
+    async def _cached_chain(
+        *, scenario: str = "sat", **kwargs: object
+    ) -> OrchestrationReport:
+        if scenario not in cache:
+            cache[scenario] = await real_run(scenario=scenario, **kwargs)  # type: ignore[arg-type]
+        return cache[scenario]
+
+    monkeypatch.setattr(orchestrator, "run_supervisor_chain", _cached_chain)
+
     rc_summary = main(["--scenario", "sat", "--format", "summary"])
     assert rc_summary == 0
     out_summary = capsys.readouterr().out.strip().splitlines()

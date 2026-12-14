@@ -55,6 +55,7 @@ def test_audit_store_bootstraps_nested_parent_directory(
     assert tool_db.is_file()
 
 
+@pytest.mark.slow
 def test_audit_store_concurrent_multithreaded_writes(tmp_path: Path) -> None:
     db_path = tmp_path / "concurrent" / "audit.duckdb"
     worker_count = 8

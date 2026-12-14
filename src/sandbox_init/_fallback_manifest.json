@@ -1,5 +1,25 @@
 {
   "cluster_release": "CR-046",
+  "execution_tiers": {
+    "tier-1": {
+      "label": "fast-impacted",
+      "max_budget_ms": 5000,
+      "require_full_suite": false,
+      "selection_mode": "ast_risk_budget"
+    },
+    "tier-2": {
+      "label": "pr-gate",
+      "max_budget_ms": 20000,
+      "require_full_suite": false,
+      "selection_mode": "ast_risk_budget"
+    },
+    "tier-3": {
+      "label": "release-gate",
+      "max_budget_ms": null,
+      "require_full_suite": true,
+      "selection_mode": "full_cluster"
+    }
+  },
   "golden_scenarios": [
     "sat",
     "unsat-sandbox",
@@ -77,13 +97,13 @@
         "record_node_memory_telemetry",
         "synthesize_valid_allocation"
       ],
-      "offline_test_count": 113,
+      "offline_test_count": 126,
       "role": "orchestrator_mcp",
       "version": "1.0.0"
     },
     "spanskikh": {
       "mcp_tools": [],
-      "offline_test_count": 84,
+      "offline_test_count": 88,
       "role": "governance_hub",
       "version": "1.0.0"
     },
@@ -102,7 +122,7 @@
   },
   "schema_version": "1.0.0",
   "total_disjoint_tools": 28,
-  "total_offline_tests": 846,
+  "total_offline_tests": 863,
   "uat_scenarios": [
     "UAT-1",
     "UAT-2",

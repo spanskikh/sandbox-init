@@ -881,6 +881,7 @@ def test_release_audit_cohort_version_overrides_for_telemetry_ops(
     )
 
 
+@pytest.mark.slow
 @pytest.mark.ac("AC-04")
 @pytest.mark.skipif(
     not (REPO_ROOT.parent / "spanskikh" / "cluster_manifest.json").is_file(),

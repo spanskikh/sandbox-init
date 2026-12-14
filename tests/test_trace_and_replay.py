@@ -5,10 +5,11 @@ from pathlib import Path
 
 import pytest
 
+from sandbox_init import orchestrator
 from sandbox_init.orchestrator import (
+    GoldenReplayReport,
     GoldenScenarioFixture,
     GoldenTraceBundle,
-    export_golden_trace,
     main,
     replay_and_verify_golden_trace,
     run_supervisor_chain,
@@ -55,6 +56,7 @@ def test_w3c_traceparent_and_openinference_span_hierarchy() -> None:
         format_traceparent("0" * 32, child1.span_id)
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_supervisor_chain_persists_correlated_traces_to_duckdb(
     tmp_path: Path,
@@ -96,28 +98,28 @@ async def test_supervisor_chain_persists_correlated_traces_to_duckdb(
         assert row["violation_count"] == 0
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_golden_trace_export_replay_and_mutation_rejection(
     tmp_path: Path,
+    session_golden_replay: tuple[Path, GoldenTraceBundle, GoldenReplayReport],
 ) -> None:
+    _, full_bundle, full_replay = session_golden_replay
+    subset = [
+        sc for sc in full_bundle.scenarios if sc.scenario in {"sat", "unsat-abstract"}
+    ]
+    bundle = GoldenTraceBundle(scenarios=subset)
     golden_file = tmp_path / "golden_traces.json"
-    bundle = await export_golden_trace(
-        output_path=golden_file,
-        scenarios=("sat", "unsat-abstract"),
-        scratch_dir=tmp_path / "export_scratch",
+    golden_file.write_text(
+        bundle.model_dump_json(indent=2) + "\n", encoding="utf-8"
     )
     assert golden_file.is_file()
     assert len(bundle.scenarios) == 2
+    assert full_replay.passed is True
+    assert full_replay.scenarios_verified == len(full_bundle.scenarios)
+    assert full_replay.mismatches == []
 
-    replay_ok = await replay_and_verify_golden_trace(
-        golden=golden_file,
-        scratch_dir=tmp_path / "replay_scratch",
-    )
-    assert replay_ok.passed is True
-    assert replay_ok.scenarios_verified == 2
-    assert replay_ok.mismatches == []
-
-    # Mutate expected verdict from SAT to UNSAT and verify replay rejection
+    # Mutate expected verdict from SAT to UNSAT and verify real replay rejection
     sat_fix = bundle.scenarios[0]
     mutated_fix = GoldenScenarioFixture(
         scenario=sat_fix.scenario,
@@ -141,10 +143,34 @@ async def test_golden_trace_export_replay_and_mutation_rejection(
     assert "completed_hops" in fields
 
 
+@pytest.mark.slow
 def test_orchestrator_cli_record_and_verify_golden_modes(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    session_golden_replay: tuple[Path, GoldenTraceBundle, GoldenReplayReport],
 ) -> None:
+    _, session_bundle, session_replay = session_golden_replay
+
+    async def _cached_export(
+        *, output_path: Path | None = None, **kwargs: object
+    ) -> GoldenTraceBundle:
+        if output_path is not None:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_text(
+                session_bundle.model_dump_json(indent=2) + "\n",
+                encoding="utf-8",
+            )
+        return session_bundle
+
+    async def _cached_replay(*args: object, **kwargs: object) -> GoldenReplayReport:
+        return session_replay
+
+    monkeypatch.setattr(orchestrator, "export_golden_trace", _cached_export)
+    monkeypatch.setattr(
+        orchestrator, "replay_and_verify_golden_trace", _cached_replay
+    )
+
     out_file = tmp_path / "cli_golden.json"
     rc_rec = main(["--record-golden", str(out_file), "--format", "summary"])
     assert rc_rec == 0

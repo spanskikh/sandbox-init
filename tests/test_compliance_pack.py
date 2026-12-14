@@ -9,6 +9,8 @@ from typing import Any
 
 import pytest
 
+from sandbox_init import compliance_pack
+from sandbox_init.business_uat import BusinessUatReport
 from sandbox_init.compliance_pack import (
     REQUIRED_ARTIFACT_KINDS,
     REQUIRED_CONTROL_CLAUSES,
@@ -24,6 +26,8 @@ from sandbox_init.compliance_pack import (
     make_evidence_artifact,
     verify_evidence_bundle,
 )
+from sandbox_init.orchestrator import GoldenReplayReport, GoldenTraceBundle
+from sandbox_init.redteam import RedTeamCampaignReport
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUNNER_SCRIPT = REPO_ROOT / "scripts" / "run_compliance_pack.sh"
@@ -368,6 +372,7 @@ def test_run_compliance_pack_script_dry_run() -> None:
     assert "sandbox_init.compliance_pack" in proc.stdout
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(
     not HAS_FULL_CLUSTER,
     reason="Sibling cluster repositories absent in standalone single-repo clone",
@@ -375,12 +380,37 @@ def test_run_compliance_pack_script_dry_run() -> None:
 def test_end_to_end_cluster_evidence_bundle_generation_and_verify(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    session_golden_replay: tuple[Path, GoldenTraceBundle, GoldenReplayReport],
+    session_redteam_run: tuple[RedTeamCampaignReport, Path],
+    session_business_uat_run: tuple[BusinessUatReport, Path],
 ) -> None:
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     target_ver = str(pyproject["project"]["version"])
     sbom_dir = tmp_path / "sboms"
     _seed_synthetic_sboms(sbom_dir)
     out_bundle = tmp_path / f"evidence-v{target_ver}.json"
+
+    _, _, golden_rep = session_golden_replay
+    redteam_rep, _ = session_redteam_run
+    uat_rep, _ = session_business_uat_run
+
+    async def _cached_golden(*args: object, **kwargs: object) -> GoldenReplayReport:
+        return golden_rep
+
+    async def _cached_redteam(
+        *args: object, **kwargs: object
+    ) -> RedTeamCampaignReport:
+        return redteam_rep
+
+    async def _cached_uat(*args: object, **kwargs: object) -> BusinessUatReport:
+        return uat_rep
+
+    monkeypatch.setattr(
+        compliance_pack, "replay_and_verify_golden_trace", _cached_golden
+    )
+    monkeypatch.setattr(compliance_pack, "run_redteam_campaign", _cached_redteam)
+    monkeypatch.setattr(compliance_pack, "run_business_uat_suite", _cached_uat)
 
     rc_gen = main(
         [
