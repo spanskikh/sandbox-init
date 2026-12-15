@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,8 @@ def test_manifest_loads_sibling_and_fallback_with_exact_totals(
     monkeypatch.setenv("CLUSTER_MANIFEST_PATH", "")
     fallback = load_cluster_manifest(prefer_sibling=False)
     assert fallback.schema_version == "1.0.0"
-    assert fallback.cluster_release in {"CR-046", "CR-049"}
+    fb_cr = re.fullmatch(r"CR-(\d{3})", fallback.cluster_release)
+    assert fb_cr is not None and int(fb_cr.group(1)) >= 46
     assert fallback.total_disjoint_tools == 28
     assert fallback.total_offline_tests >= 863
     assert fallback.total_offline_tests == sum(
@@ -248,7 +250,8 @@ def test_canonical_manifest_has_cr049_risk_register_and_fallback_parity(
 
     manifest: Any = load_cluster_manifest(prefer_sibling=False, verify=True)
     assert manifest.schema_version == "1.0.0"
-    assert manifest.cluster_release == "CR-049"
+    cr_match = re.fullmatch(r"CR-(\d{3})", str(manifest.cluster_release))
+    assert cr_match is not None and int(cr_match.group(1)) >= 49
     assert manifest.total_disjoint_tools == 28
 
     risk_entries = list(manifest.risk_register)

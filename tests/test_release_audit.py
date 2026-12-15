@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,15 @@ from sandbox_init.release_audit import (
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUNNER_SCRIPT = REPO_ROOT / "scripts" / "run_release_audit.sh"
+_SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+_CR_RELEASE_RE = re.compile(r"^CR-(\d{3})$")
+
+
+def _parse_semver(version: str) -> tuple[int, int, int]:
+    """Parse strict MAJOR.MINOR.PATCH SemVer into a comparable 3-int tuple."""
+    match = _SEMVER_RE.fullmatch(version.strip())
+    assert match is not None, f"Invalid strict SemVer version: {version!r}"
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
 
 
 def _seed_mini_workspace(base: Path, *, version: str = "0.10.0") -> Path:
@@ -784,14 +794,24 @@ def test_live_workspace_sdlc_and_compliance_audit() -> None:
         assert "telemetry-ops" in report.repos_audited
 
 
+@pytest.mark.ac("AC-04")
 def test_default_repo_version_overrides_telemetry_and_abstract_ops() -> None:
+    """Verify cohort overrides track cluster_manifest.json with CR-050 floors."""
+    manifest = load_cluster_manifest(verify=True)
     assert DEFAULT_REPO_VERSION_OVERRIDES["telemetry-ops"] == "0.2.0"
-    assert DEFAULT_REPO_VERSION_OVERRIDES["abstract-ops"] == "2.0.0"
+    assert (
+        DEFAULT_REPO_VERSION_OVERRIDES["abstract-ops"]
+        == manifest.repos["abstract-ops"].version
+    )
+    assert _parse_semver(DEFAULT_REPO_VERSION_OVERRIDES["abstract-ops"]) >= (2, 1, 0)
 
 
+@pytest.mark.ac("AC-04")
 def test_release_audit_cohort_version_overrides_for_abstract_ops_v200(
     tmp_path: Path,
 ) -> None:
+    """Verify dynamic cohort override resolution for abstract-ops."""
+    expected_abs_ver = DEFAULT_REPO_VERSION_OVERRIDES["abstract-ops"]
     ws = _seed_sdlc_workspace(tmp_path, version="1.0.0", create_symlinks=False)
     abs_dir = ws / "abstract-ops"
     (abs_dir / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
@@ -804,7 +824,7 @@ def test_release_audit_cohort_version_overrides_for_abstract_ops_v200(
         "[build-system]\n"
         'requires = ["setuptools>=68"]\n'
         'build-backend = "setuptools.build_meta"\n\n'
-        '[project]\nname = "abstract-ops"\nversion = "2.0.0"\n',
+        f'[project]\nname = "abstract-ops"\nversion = "{expected_abs_ver}"\n',
         encoding="utf-8",
     )
     (abs_dir / "README.md").write_text(
@@ -831,7 +851,7 @@ def test_release_audit_cohort_version_overrides_for_abstract_ops_v200(
     expected_sb_ver = DEFAULT_REPO_VERSION_OVERRIDES.get("sandbox-init", "1.0.0")
     assert rep.passed is True, rep.model_dump_json(indent=2)
     assert rep.repo_versions_checked["sandbox-init"] == expected_sb_ver
-    assert rep.repo_versions_checked["abstract-ops"] == "2.0.0"
+    assert rep.repo_versions_checked["abstract-ops"] == expected_abs_ver
 
 
 def test_release_audit_cohort_version_overrides_for_telemetry_ops(
@@ -1473,18 +1493,48 @@ def test_check_manifest_enforces_init_dunder_version_and_changelog_semver(
 @pytest.mark.ac("AC-04")
 @pytest.mark.ac("AC-05")
 def test_cr049_target_versions_dunder_version_and_devprocess_rules() -> None:
-    """Verify CR-049 SemVer targets (1.3.0 / 1.1.0) and DEVPROCESS CAPA rules."""
-    assert getattr(sandbox_init, "__version__", None) == "1.3.0"
-
+    """Verify dynamic manifest cohort parity, CR-050 SemVer floors, and CAPAs."""
     manifest = load_cluster_manifest(prefer_sibling=False, verify=True)
-    assert manifest.cluster_release == "CR-049"
-    assert manifest.repos["sandbox-init"].version == "1.3.0"
-    assert manifest.repos["spanskikh"].version == "1.1.0"
-    assert DEFAULT_REPO_VERSION_OVERRIDES["sandbox-init"] == "1.3.0"
-    assert DEFAULT_REPO_VERSION_OVERRIDES["spanskikh"] == "1.1.0"
+    live_manifest = load_cluster_manifest(prefer_sibling=True, verify=True)
 
-    devp_path = REPO_ROOT.parent / "spanskikh" / "DEVPROCESS.md"
+    # INVARIANT: Bundled fallback and live hub manifest must track identical versions.
+    assert manifest.cluster_release == live_manifest.cluster_release
+    cr_match = _CR_RELEASE_RE.fullmatch(manifest.cluster_release)
+    assert cr_match is not None and int(cr_match.group(1)) >= 50, (
+        f"Expected cluster_release >= CR-050, got {manifest.cluster_release!r}"
+    )
+
+    sb_ver = manifest.repos["sandbox-init"].version
+    hub_ver = manifest.repos["spanskikh"].version
+    assert getattr(sandbox_init, "__version__", None) == sb_ver
+    assert DEFAULT_REPO_VERSION_OVERRIDES["sandbox-init"] == sb_ver
+    assert DEFAULT_REPO_VERSION_OVERRIDES["spanskikh"] == hub_ver
+
+    cr050_floors: dict[str, tuple[int, int, int]] = {
+        "sandbox-init": (1, 4, 0),
+        "spanskikh": (1, 2, 0),
+        "abstract-ops": (2, 1, 0),
+        "interview-ops": (1, 1, 0),
+        "hostel-ops": (1, 1, 0),
+        "logistics-ops": (2, 1, 0),
+    }
+    for repo_name, floor in cr050_floors.items():
+        actual_ver = manifest.repos[repo_name].version
+        assert actual_ver == live_manifest.repos[repo_name].version
+        assert _parse_semver(actual_ver) >= floor, (
+            f"{repo_name}: version {actual_ver!r} < CR-050 floor {floor}"
+        )
+    assert manifest.repos["telemetry-ops"].version == "0.2.0"
+
+    hub_dir = REPO_ROOT.parent / "spanskikh"
+    devp_path = hub_dir / "DEVPROCESS.md"
     if devp_path.is_file():
         devp_text = devp_path.read_text(encoding="utf-8")
         assert "CAPA-024" in devp_text
         assert "CAPA-025" in devp_text
+
+    releases_path = hub_dir / "RELEASES.md"
+    if releases_path.is_file():
+        rel_text = releases_path.read_text(encoding="utf-8")
+        assert f"## Release `v{hub_ver}`" in rel_text
+        assert manifest.cluster_release in rel_text

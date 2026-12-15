@@ -2,6 +2,20 @@
 
 All notable changes and formal Change Requests (CRs) for `sandbox-init` are documented in this file.
 
+## [1.4.0] - 2026-12-14 — CR-050: Manifest-Driven Cohort Parity, Fallback Mirror Sync & `CAPA-026` Closure
+### Objective & Risk Mitigated
+- **Closed Residual Risk:** Decoupled hardcoded `"2.0.0"`, `"1.3.0"`, `"1.1.0"`, and `"CR-049"` version/release assertions in `tests/test_release_audit.py` and `tests/test_manifest.py` into dynamic manifest-driven cohort parity and SemVer floor checks, mirrored updated `spanskikh/cluster_manifest.json` (`CR-050`, `890` offline tests across `7` repos, `28` disjoint tools) byte-for-byte into `src/sandbox_init/_fallback_manifest.json`, and closed `CAPA-026` under `CAPA-025` atomic 6-surface minor-bump synchronization.
+- **Traceability:** Change Request `CR-050` (`CAPA-026`, `CAPA-025`, `CAPA-020`, `CAPA-022`).
+
+### Added & Changed
+- `src/sandbox_init/_fallback_manifest.json`, `pyproject.toml`, `src/sandbox_init/__init__.py`, & `CHANGELOG.md`: Synchronized `CAPA-025` minor bump `1.3.0 -> 1.4.0` and mirrored canonical `CR-050` manifest (`spanskikh` `1.2.0`, `sandbox-init` `1.4.0`, `abstract-ops` `2.1.0`, `interview-ops` `1.1.0`, `hostel-ops` `1.1.0`, `logistics-ops` `2.1.0`, `telemetry-ops` `0.2.0`; `890` offline tests).
+- `tests/test_release_audit.py` & `tests/test_manifest.py` (`AC-04`): Refactored hardcoded cohort version and `CR-049` assertions to live manifest parity + SemVer floor checks (`>= CR-050` / `CR-050` version floors).
+
+### Verification Evidence
+- `./scripts/run_logged.sh cr050_ruff -- .venv/bin/ruff check src tests`: `All checks passed!` (`0` errors).
+- `./scripts/run_logged.sh cr050_mypy -- .venv/bin/mypy src tests --strict`: `Success: no issues found`.
+- `./scripts/run_logged.sh cr050_pytest -- .venv/bin/pytest -v -m "not integration"`: `138 passed, 4 deselected`.
+
 ## [1.3.0] - 2026-12-14 — CR-049: Dynamic Risk- & Failure-Driven Coverage Planner, Major-Release Full-Regression Gate & Mandatory SemVer Sync
 ### Objective & Risk Mitigated
 - **Closed Residual Risk:** Eliminates manual ad-hoc test subset selection during inner-loop CR sprints while mathematically preventing unhealed-failure drops (`ESC-03` fail-closed `Z3` `UNSAT` overflow), major-release regression bypasses (`CAPA-024`), and multi-surface SemVer drift (`CAPA-025`: realigning `sandbox-init` to `1.3.0` across `pyproject.toml`, `__init__.py`, `CHANGELOG.md`, `cluster_manifest.json`, and `_fallback_manifest.json`).
