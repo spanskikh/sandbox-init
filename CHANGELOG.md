@@ -2,6 +2,17 @@
 
 All notable changes and formal Change Requests (CRs) for `sandbox-init` are documented in this file.
 
+## [1.5.0] - 2026-12-15 — CR-051: Automated 6-Surface Version Bump, Cross-Repo SBOM/CBOM & Live FastMCP Parity Gates
+### Objective & Risk Mitigated
+- **Closed Residual Risk:** Eliminates manual 6-surface `CAPA-025` version-bump errors with atomic staging/rollback and Z3 SemVer proofs (`FEAT-039`), enforces `CAPA-007` PEP 610 SBOM hygiene and `abstract-ops` Z3 `PQC-INV-01..05` CBOM readiness across all 7 cluster repositories (`FEAT-040`), and verifies live `stdio` FastMCP runtime tool parity and Z3 pairwise disjointness across all 28 product tools plus the 3-tool `spanskikh-governance` server (`FEAT-041`).
+- **Traceability:** Change Request `CR-051` (`FEAT-039`, `FEAT-040`, `FEAT-041`, `CAPA-025`, `CAPA-007`, `CAPA-022`).
+
+### Added & Changed
+- `src/sandbox_init/version_bump.py` & `tests/test_version_bump.py` (`AC-01..AC-03`, `FEAT-039`): Automated 6-surface `CAPA-025` version bump CLI using stdlib `tomllib`, `--dry-run`, pre-image snapshot atomic rollback, and `verify_version_bump_z3()`.
+- `src/sandbox_init/sbom_cbom_gate.py` & `tests/test_sbom_cbom_gate.py` (`AC-04..AC-05`, `FEAT-040`): 7-repo CycloneDX SBOM `CAPA-007` hygiene gate (`spanskikh` zero-dep mode, `telemetry-ops` cross-venv `cyclonedx-py` scan) plus deterministic AST CycloneDX 1.6 CBOM synthesis verified via subprocess JSON IPC to `abstract_ops.pqc_verifier.verify_cbom_pqc_readiness`.
+- `src/sandbox_init/mcp_parity.py` & `tests/test_mcp_parity.py` (`AC-06..AC-08`, `FEAT-041`): Typed 7-server `SERVER_REGISTRY`, concurrent `asyncio.Semaphore(4)` live `stdio` JSON-RPC `initialize` -> `notifications/initialized` -> `tools/list` probe with guaranteed child-process reaping, `validate_tool_schema()`, and `verify_mcp_disjointness_z3()`.
+- `pyproject.toml`, `src/sandbox_init/__init__.py`, `src/sandbox_init/_fallback_manifest.json`, & `CHANGELOG.md`: Dogfooded `sandbox_init.version_bump` (`1.4.0 -> 1.5.0`, `CR-051`).
+
 ## [1.4.0] - 2026-12-14 — CR-050: Manifest-Driven Cohort Parity, Fallback Mirror Sync & `CAPA-026` Closure
 ### Objective & Risk Mitigated
 - **Closed Residual Risk:** Decoupled hardcoded `"2.0.0"`, `"1.3.0"`, `"1.1.0"`, and `"CR-049"` version/release assertions in `tests/test_release_audit.py` and `tests/test_manifest.py` into dynamic manifest-driven cohort parity and SemVer floor checks, mirrored updated `spanskikh/cluster_manifest.json` (`CR-050`, `890` offline tests across `7` repos, `28` disjoint tools) byte-for-byte into `src/sandbox_init/_fallback_manifest.json`, and closed `CAPA-026` under `CAPA-025` atomic 6-surface minor-bump synchronization.

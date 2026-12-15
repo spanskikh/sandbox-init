@@ -1,5 +1,5 @@
 {
-  "cluster_release": "CR-050",
+  "cluster_release": "CR-051",
   "execution_tiers": {
     "tier-1": {
       "label": "fast-impacted",
@@ -99,13 +99,13 @@
       ],
       "offline_test_count": 138,
       "role": "orchestrator_mcp",
-      "version": "1.4.0"
+      "version": "1.5.0"
     },
     "spanskikh": {
       "mcp_tools": [],
       "offline_test_count": 91,
       "role": "governance_hub",
-      "version": "1.2.0"
+      "version": "1.3.0"
     },
     "telemetry-ops": {
       "mcp_tools": [
