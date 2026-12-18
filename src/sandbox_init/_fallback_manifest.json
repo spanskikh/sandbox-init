@@ -1,5 +1,5 @@
 {
-  "cluster_release": "CR-052",
+  "cluster_release": "CR-053",
   "execution_tiers": {
     "tier-1": {
       "label": "fast-impacted",
@@ -59,9 +59,9 @@
         "ingest_operator_checkin_note",
         "mark_bed_cleaned"
       ],
-      "offline_test_count": 50,
+      "offline_test_count": 65,
       "role": "product_mcp",
-      "version": "1.1.0"
+      "version": "1.2.0"
     },
     "interview-ops": {
       "mcp_tools": [
@@ -69,9 +69,9 @@
         "generate_verified_cv_claims",
         "hybrid_search_ssot"
       ],
-      "offline_test_count": 54,
+      "offline_test_count": 68,
       "role": "product_mcp",
-      "version": "1.1.0"
+      "version": "1.2.0"
     },
     "logistics-ops": {
       "mcp_tools": [
@@ -86,9 +86,9 @@
         "run_order_pipeline",
         "verify_slotting"
       ],
-      "offline_test_count": 435,
+      "offline_test_count": 461,
       "role": "product_mcp",
-      "version": "2.1.0"
+      "version": "2.2.0"
     },
     "sandbox-init": {
       "mcp_tools": [
@@ -103,9 +103,9 @@
     },
     "spanskikh": {
       "mcp_tools": [],
-      "offline_test_count": 105,
+      "offline_test_count": 111,
       "role": "governance_hub",
-      "version": "1.4.0"
+      "version": "1.5.0"
     },
     "telemetry-ops": {
       "mcp_tools": [
@@ -316,7 +316,7 @@
   ],
   "schema_version": "1.0.0",
   "total_disjoint_tools": 28,
-  "total_offline_tests": 950,
+  "total_offline_tests": 1011,
   "uat_scenarios": [
     "UAT-1",
     "UAT-2",
