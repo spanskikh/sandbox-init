@@ -127,7 +127,7 @@
         "telemetry_verify_cell_state",
         "telemetry_verify_gate_occupancy"
       ],
-      "offline_test_count": 47,
+      "offline_test_count": 76,
       "role": "product_mcp",
       "version": "0.3.0"
     }
@@ -328,7 +328,7 @@
   ],
   "schema_version": "1.0.0",
   "total_disjoint_tools": 32,
-  "total_offline_tests": 1042,
+  "total_offline_tests": 1071,
   "uat_scenarios": [
     "UAT-1",
     "UAT-2",
