@@ -55,7 +55,7 @@ def _write_sample_junit(xml_path: Path) -> None:
 def test_manifest_execution_tiers_and_baseline_sync(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify execution_tiers, offline test baseline >= 857, and 28 tools."""
+    """Verify execution_tiers, offline test baseline >= 857, and 32 tools."""
     monkeypatch.setenv("CLUSTER_MANIFEST_PATH", "")
     fallback_path = get_fallback_manifest_path()
     fallback_raw: dict[str, Any] = json.loads(
@@ -73,7 +73,7 @@ def test_manifest_execution_tiers_and_baseline_sync(
 
     for label, payload in payloads:
         assert payload["schema_version"] == "1.0.0", f"{label}: bad schema_version"
-        assert payload["total_disjoint_tools"] == 28, f"{label}: expected 28 tools"
+        assert payload["total_disjoint_tools"] == 32, f"{label}: expected 32 tools"
         assert (
             int(payload["total_offline_tests"]) >= 857
         ), f"{label}: expected total_offline_tests >= 857"
@@ -104,7 +104,7 @@ def test_manifest_execution_tiers_and_baseline_sync(
     verdict = verify_manifest_z3(manifest)
     assert verdict.passed is True
     assert verdict.z3_status == "SAT"
-    assert verdict.total_disjoint_tools == 28
+    assert verdict.total_disjoint_tools == 32
     assert verdict.total_offline_tests >= 857
 
 

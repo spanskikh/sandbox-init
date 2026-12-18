@@ -38,6 +38,7 @@ PRODUCT_REPOS: tuple[str, ...] = (
     "hostel-ops",
     "logistics-ops",
     "telemetry-ops",
+    "fin-ops",
 )
 
 _HOST_HOME_RE = re.compile("/" + "home/" + r"[A-Za-z0-9._-]+/")
@@ -699,7 +700,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--projects-root",
         type=Path,
         default=None,
-        help="Workspace root directory containing spanskikh and 6 dev repos.",
+        help="Workspace root directory containing spanskikh and 7 dev repos.",
     )
     parser.add_argument(
         "--target-version",

@@ -80,6 +80,14 @@ CLUSTER_CONTRACTS: tuple[ServiceContract, ...] = (
         reserve_gb=3,
         tools=CLUSTER_MANIFEST.repos["telemetry-ops"].mcp_tools,
     ),
+    ServiceContract(
+        name="fin-ops",
+        node="rhino",
+        llm_ram_gb=0,
+        db_ram_gb=1,
+        reserve_gb=3,
+        tools=CLUSTER_MANIFEST.repos["fin-ops"].mcp_tools,
+    ),
 )
 
 

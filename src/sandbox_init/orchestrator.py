@@ -32,6 +32,7 @@ HopRepo = Literal[
     "hostel-ops",
     "logistics-ops",
     "telemetry-ops",
+    "fin-ops",
 ]
 ScenarioName = Literal[
     "sat",
@@ -41,6 +42,7 @@ ScenarioName = Literal[
     "unsat-hostel",
     "unsat-logistics",
     "unsat-telemetry",
+    "unsat-fin",
 ]
 _CLUSTER_MANIFEST = load_cluster_manifest()
 ALL_SCENARIOS: tuple[ScenarioName, ...] = cast(
@@ -56,6 +58,7 @@ HOP_ORDER: tuple[tuple[HopRepo, str], ...] = (
     ("hostel-ops", "audit_hostel_checkin"),
     ("logistics-ops", "verify_slotting"),
     ("telemetry-ops", "telemetry_verify_cell_state"),
+    ("fin-ops", "fin_verify_lob_invariants"),
 )
 
 
@@ -930,13 +933,141 @@ _FALLBACK_WORKER_SHIM = textwrap.dedent(
                 "openinference_span_kind": "TOOL",
             }
 
+    elif repo == "fin-ops":
+        @mcp.tool()
+        def fin_verify_lob_invariants(
+            portfolio: dict[str, Any],
+            limits: dict[str, Any] | None = None,
+            book: dict[str, Any] | None = None,
+            timeout_ms: int = 250,
+        ) -> dict[str, Any]:
+            lim = limits or {}
+            min_cash = int(lim.get("min_cash_minor", 0))
+            max_dd = int(lim.get("max_drawdown_bps", 1000))
+            max_pos = int(lim.get("max_position_abs", 100))
+            max_gross = int(lim.get("max_gross_position", 200))
+            cash = int(portfolio.get("cash_minor", 0))
+            peak = int(portfolio.get("peak_equity_minor", 1))
+            eq = int(portfolio.get("equity_minor", 0))
+            positions = dict(portfolio.get("positions") or {})
+            violated: list[str] = []
+            if cash < min_cash:
+                violated.append("FIN-INV-01:non_negative_cash")
+            if peak <= 0 or (peak - eq) * 10_000 > max_dd * peak:
+                violated.append("FIN-INV-02:max_drawdown_bps")
+            gross = 0
+            for sym in sorted(positions):
+                qty = abs(int(positions[sym]))
+                gross += qty
+                if qty > max_pos:
+                    violated.append(f"FIN-INV-03:position_limit:{sym}")
+            if gross > max_gross:
+                violated.append("FIN-INV-03:gross_position_limit")
+            best_bid = None
+            best_ask = None
+            if isinstance(book, dict):
+                bids = book.get("bids") or []
+                asks = book.get("asks") or []
+                if bids:
+                    best_bid = max(int(lvl["price_ticks"]) for lvl in bids)
+                if asks:
+                    best_ask = min(int(lvl["price_ticks"]) for lvl in asks)
+                if (
+                    best_bid is not None
+                    and best_ask is not None
+                    and best_bid > best_ask
+                ):
+                    violated.append("FIN-INV-04:no_crossed_book")
+            sat = not violated
+            return {
+                "sat": sat,
+                "violated_invariants": violated,
+                "unsat_core": list(violated),
+                "counterexample": (
+                    {}
+                    if sat
+                    else {
+                        "cash_minor": cash,
+                        "equity_minor": eq,
+                        "peak_equity_minor": peak,
+                        "best_bid_ticks": best_bid,
+                        "best_ask_ticks": best_ask,
+                    }
+                ),
+                "solver_ms": 0.1,
+                "timeout_ms": int(timeout_ms),
+            }
+
+        @mcp.tool()
+        def fin_get_capital_efficiency_report(
+            db_path: str | None = None,
+            use_sample_replay: bool = False,
+        ) -> dict[str, Any]:
+            return {
+                "schema_version": "1.0.0",
+                "repo": "fin-ops",
+                "domain": "fin_lob_threshold_trading",
+                "generated_at_utc": "2026-12-18T00:00:00Z",
+                "status": "OK",
+                "metrics": {
+                    "total_pnl_minor": 2000 if use_sample_replay else 0,
+                    "max_drawdown_bps": 0,
+                    "fill_ratio": 1.0 if use_sample_replay else 0.0,
+                    "threshold_trigger_count": 2 if use_sample_replay else 0,
+                },
+                "alerts": [],
+            }
+
+        @mcp.tool()
+        def fin_verify_workflow_rbac(
+            role: str | None = None,
+            transition_id: str | None = None,
+            check_mermaid_sync: bool = True,
+        ) -> dict[str, Any]:
+            sat = role != "auditor"
+            res: dict[str, Any] = {
+                "workflow_id": "fin_ops_lob_order_lifecycle",
+                "version": "0.1.0",
+                "sat": sat,
+                "unsat_cores": [] if sat else ["WF-INV-02:rbac_denied"],
+                "violations": [] if sat else ["Unauthorized transition"],
+            }
+            if check_mermaid_sync:
+                res["mermaid_drifted"] = False
+            return res
+
+        @mcp.tool()
+        def fin_replay_threshold_session(
+            ticks: list[dict[str, Any]],
+            rules: list[dict[str, Any]],
+            initial_cash_minor: int = 100_000,
+            limits: dict[str, Any] | None = None,
+            max_jump_bps: int = 500,
+        ) -> dict[str, Any]:
+            return {
+                "ticks_processed": len(ticks),
+                "rules_evaluated": len(rules),
+                "initial_cash_minor": int(initial_cash_minor),
+                "total_pnl_minor": 0,
+                "stream_rejected_count": 0,
+                "rejected_ticks": [],
+                "verdict": {
+                    "sat": True,
+                    "violated_invariants": [],
+                    "unsat_core": [],
+                    "counterexample": {},
+                    "solver_ms": 0.1,
+                    "timeout_ms": 250,
+                },
+            }
+
     mcp.run(transport="stdio", show_banner=False)
     """
 ).strip()
 
 
 def build_default_sat_payloads() -> dict[HopRepo, dict[str, Any]]:
-    """Construct verified SAT inputs for all 6 neuro-symbolic FastMCP worker hops."""
+    """Construct verified SAT inputs for all 7 neuro-symbolic FastMCP worker hops."""
     return {
         "sandbox-init": {
             "hippo_llm_gb": 15,
@@ -1064,6 +1195,20 @@ def build_default_sat_payloads() -> dict[HopRepo, dict[str, Any]]:
             "clock_skew_ms": 0,
             "diverter_jammed": False,
         },
+        "fin-ops": {
+            "portfolio": {
+                "cash_minor": 50_000,
+                "peak_equity_minor": 100_000,
+                "equity_minor": 98_000,
+                "positions": {"ACME": 5},
+            },
+            "book": {
+                "symbol": "ACME",
+                "as_of_ts_ms": 1000,
+                "bids": [{"price_ticks": 99, "total_qty": 5}],
+                "asks": [{"price_ticks": 101, "total_qty": 5}],
+            },
+        },
     }
 
 
@@ -1186,6 +1331,21 @@ def build_unsat_payloads(failing_hop: HopRepo) -> dict[HopRepo, dict[str, Any]]:
             "clock_skew_ms": 0,
             "diverter_jammed": False,
         }
+    elif failing_hop == "fin-ops":
+        payloads["fin-ops"] = {
+            "portfolio": {
+                "cash_minor": -10,
+                "peak_equity_minor": 100_000,
+                "equity_minor": 80_000,
+                "positions": {"ACME": 5},
+            },
+            "book": {
+                "symbol": "ACME",
+                "as_of_ts_ms": 1000,
+                "bids": [{"price_ticks": 102, "total_qty": 5}],
+                "asks": [{"price_ticks": 100, "total_qty": 5}],
+            },
+        }
     return payloads
 
 
@@ -1226,7 +1386,7 @@ def _extract_violations(repo: HopRepo, payload: dict[str, Any]) -> list[str]:
     if isinstance(core, list) and core:
         return [str(item) for item in core]
     ce = payload.get("counterexample")
-    if ce is not None:
+    if ce:
         return [f"{repo} counterexample: {ce}"]
     return []
 
@@ -1299,6 +1459,14 @@ def _build_worker_params(
         return StdioServerParameters(
             command=python_cmd,
             args=["-c", _STDIO_RUNNER_SNIPPET, "telemetry_ops.mcp_server"],
+            env=env,
+        )
+
+    if repo == "fin-ops" and mcp_server_file.is_file():
+        env["PYTHONPATH"] = str(repo_dir / "src")
+        return StdioServerParameters(
+            command=python_cmd,
+            args=["-c", _STDIO_RUNNER_SNIPPET, "fin_ops.mcp_server"],
             env=env,
         )
 
@@ -1733,6 +1901,7 @@ def _payloads_for_scenario(name: ScenarioName) -> dict[HopRepo, dict[str, Any]]:
         "unsat-hostel": "hostel-ops",
         "unsat-logistics": "logistics-ops",
         "unsat-telemetry": "telemetry-ops",
+        "unsat-fin": "fin-ops",
     }
     return build_unsat_payloads(mapping[name])
 
@@ -1765,10 +1934,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             "unsat-hostel",
             "unsat-logistics",
             "unsat-telemetry",
+            "unsat-fin",
             "all",
         ),
         default="sat",
-        help="Verification scenario to execute across the 6-repo stdio chain.",
+        help="Verification scenario to execute across the 7-repo stdio chain.",
     )
     parser.add_argument(
         "--format",
@@ -1790,7 +1960,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--projects-root",
         type=Path,
         default=None,
-        help="Optional workspace parent directory containing the 6 repositories.",
+        help="Optional workspace parent directory containing the 7 repositories.",
     )
     parser.add_argument(
         "--record-golden",

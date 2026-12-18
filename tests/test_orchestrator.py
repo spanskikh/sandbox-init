@@ -33,11 +33,12 @@ async def test_supervisor_chain_end_to_end_sat(
     report = session_sat_chain_report
     assert report.overall_status == "SAT"
     assert report.short_circuited is False
-    assert report.completed_hops == 6
-    assert report.total_tools_discovered == 28
+    assert report.completed_hops == 7
+    assert report.total_tools_discovered == 32
     assert report.disjoint_tool_namespace is True
     assert "abstract_verify_cbom_pqc_readiness" in report.hops[1].discovered_tools
-    assert "telemetry_verify_gate_occupancy" in report.hops[-1].discovered_tools
+    assert "telemetry_verify_gate_occupancy" in report.hops[5].discovered_tools
+    assert "fin_verify_lob_invariants" in report.hops[-1].discovered_tools
     assert len(report.trace_id) == 32
     assert len(report.root_span_id) == 16
 
@@ -48,6 +49,7 @@ async def test_supervisor_chain_end_to_end_sat(
         ("hostel-ops", "audit_hostel_checkin"),
         ("logistics-ops", "verify_slotting"),
         ("telemetry-ops", "telemetry_verify_cell_state"),
+        ("fin-ops", "fin_verify_lob_invariants"),
     ]
     actual_order = [(h.repo, h.tool_name) for h in report.hops]
     assert actual_order == expected_order
@@ -71,6 +73,7 @@ async def test_supervisor_chain_end_to_end_sat(
         ("hostel-ops", 4, 13),
         ("logistics-ops", 5, 23),
         ("telemetry-ops", 6, 28),
+        ("fin-ops", 7, 32),
     ],
 )
 async def test_supervisor_chain_short_circuits_on_each_unsat_hop(
@@ -114,11 +117,12 @@ async def test_supervisor_chain_no_short_circuit_collects_all_verdicts(
     )
     assert report.overall_status == "UNSAT"
     assert report.short_circuited is False
-    assert report.completed_hops == 6
-    assert report.total_tools_discovered == 28
+    assert report.completed_hops == 7
+    assert report.total_tools_discovered == 32
     assert [h.status for h in report.hops] == [
         "SAT",
         "UNSAT",
+        "SAT",
         "SAT",
         "SAT",
         "SAT",
@@ -141,11 +145,12 @@ async def test_supervisor_chain_fallback_when_siblings_missing(
         short_circuit=True,
     )
     assert report.overall_status == "SAT"
-    assert report.completed_hops == 6
-    assert report.total_tools_discovered == 28
+    assert report.completed_hops == 7
+    assert report.total_tools_discovered == 32
     assert report.disjoint_tool_namespace is True
     assert "abstract_verify_cbom_pqc_readiness" in report.hops[1].discovered_tools
-    assert "telemetry_verify_gate_occupancy" in report.hops[-1].discovered_tools
+    assert "telemetry_verify_gate_occupancy" in report.hops[5].discovered_tools
+    assert "fin_verify_lob_invariants" in report.hops[-1].discovered_tools
 
 
 @pytest.mark.slow
@@ -170,7 +175,7 @@ def test_orchestrator_cli_and_runner_script_dry_run(
     assert rc_summary == 0
     out_summary = capsys.readouterr().out.strip().splitlines()
     assert len(out_summary) == 1
-    assert "[sat] overall=SAT hops=6/6 tools=28 disjoint=True" in out_summary[0]
+    assert "[sat] overall=SAT hops=7/7 tools=32 disjoint=True" in out_summary[0]
 
     rc_json = main(["--scenario", "unsat-sandbox", "--format", "json"])
     assert rc_json == 0
@@ -205,7 +210,8 @@ def test_orchestrator_cli_and_runner_script_dry_run(
     assert "=== DRY-RUN SUPERVISOR CHAIN (CR-025) ===" in proc.stdout
     expected_chain = (
         "CHAIN=sandbox-init -> abstract-ops -> "
-        "interview-ops -> hostel-ops -> logistics-ops -> telemetry-ops"
+        "interview-ops -> hostel-ops -> logistics-ops -> "
+        "telemetry-ops -> fin-ops"
     )
     assert expected_chain in proc.stdout
     assert f"PYTHON_BIN={sys.executable}" in proc.stdout

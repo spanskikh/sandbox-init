@@ -183,13 +183,13 @@ async def test_stdio_probe_lifecycle_and_zero_orphan_teardown(
 
 @pytest.mark.ac("AC-07")
 @pytest.mark.asyncio
-async def test_live_28_product_and_3_governance_parity_z3_disjointness() -> (
+async def test_live_32_product_and_3_governance_parity_z3_disjointness() -> (
     None
 ):
-    """Verify live stdio probe of 6 product (28) + governance (3) servers."""
+    """Verify live stdio probe of 7 product (32) + governance (3) servers."""
     manifest = load_cluster_manifest()
-    assert manifest.total_disjoint_tools == 28
-    assert len(SERVER_REGISTRY) == 7
+    assert manifest.total_disjoint_tools == 32
+    assert len(SERVER_REGISTRY) == 8
     assert tuple(sorted(GOVERNANCE_EXPECTED_TOOLS)) == (
         "check_cr_preflight",
         "validate_escalation_brief",
@@ -202,7 +202,7 @@ async def test_live_28_product_and_3_governance_parity_z3_disjointness() -> (
         for repo in product_repos
     )
     if not all_siblings_present:
-        pytest.skip("Full 6-product sibling venvs unavailable in standalone CI")
+        pytest.skip("Full 7-product sibling venvs unavailable in standalone CI")
 
     report = await run_mcp_parity_gate(
         PROJECTS_ROOT,
@@ -211,7 +211,7 @@ async def test_live_28_product_and_3_governance_parity_z3_disjointness() -> (
         include_governance=True,
     )
     assert report.passed is True
-    assert report.product_tool_count == 28
+    assert report.product_tool_count == 32
     assert report.governance_tool_count == 3
     assert report.z3_disjointness.passed is True
     assert report.z3_disjointness.z3_status == "SAT"

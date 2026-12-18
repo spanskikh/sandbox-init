@@ -37,6 +37,7 @@ ALL_CLUSTER_REPOS: tuple[str, ...] = (
     "hostel-ops",
     "logistics-ops",
     "telemetry-ops",
+    "fin-ops",
 )
 if set(ALL_CLUSTER_REPOS) != set(_CLUSTER_MANIFEST.repos):
     ALL_CLUSTER_REPOS = tuple(sorted(_CLUSTER_MANIFEST.repos))
@@ -1579,7 +1580,7 @@ def check_cluster_manifest(
             pytest_targets.append((rname, rdir, entry.offline_test_count))
 
     if pytest_targets:
-        workers = min(len(pytest_targets), 7)
+        workers = min(len(pytest_targets), 8)
         with ThreadPoolExecutor(max_workers=workers) as pool:
             collected_counts = list(
                 pool.map(
@@ -1786,7 +1787,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--all-repos",
         action="store_true",
-        help="Audit spanskikh and all 6 dev repositories in projects root.",
+        help="Audit spanskikh and all 7 dev repositories in projects root.",
     )
     parser.add_argument(
         "--projects-root",

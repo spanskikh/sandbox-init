@@ -169,7 +169,7 @@ async def test_verify_cluster_manifest_tool_registered_and_deterministic() -> No
     assert res1["passed"] is True
     assert res1["schema_valid"] is True
     assert res1["z3_status"] == "SAT"
-    assert res1["total_disjoint_tools"] == 28
+    assert res1["total_disjoint_tools"] == 32
     assert res1["total_offline_tests"] >= 863
     assert ("/" + "home/") not in str(res1)
 

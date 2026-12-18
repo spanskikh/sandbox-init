@@ -181,10 +181,11 @@ async def test_live_hop6_mosquitto_grpc_z3_roundtrip(tmp_path: Path) -> None:
         short_circuit=True,
     )
     assert report.overall_status == "SAT"
-    assert report.completed_hops == 6
-    assert report.total_tools_discovered == 28
+    assert report.completed_hops == 7
+    assert report.total_tools_discovered == 32
     assert "abstract_verify_cbom_pqc_readiness" in report.hops[1].discovered_tools
-    assert "telemetry_verify_gate_occupancy" in report.hops[-1].discovered_tools
+    assert "telemetry_verify_gate_occupancy" in report.hops[5].discovered_tools
+    assert "fin_verify_lob_invariants" in report.hops[-1].discovered_tools
 
     tel_python = REPO_ROOT.parent / "telemetry-ops" / ".venv" / "bin" / "python"
     assert tel_python.is_file(), "Missing sibling telemetry-ops virtualenv"

@@ -32,16 +32,16 @@ def test_manifest_loads_sibling_and_fallback_with_exact_totals(
     assert fallback.schema_version == "1.0.0"
     fb_cr = re.fullmatch(r"CR-(\d{3})", fallback.cluster_release)
     assert fb_cr is not None and int(fb_cr.group(1)) >= 46
-    assert fallback.total_disjoint_tools == 28
+    assert fallback.total_disjoint_tools == 32
     assert fallback.total_offline_tests >= 863
     assert fallback.total_offline_tests == sum(
         entry.offline_test_count for entry in fallback.repos.values()
     )
-    assert len(fallback.repos) == 7
+    assert len(fallback.repos) == 8
     assert len(fallback.redteam_families) == 10
     assert fallback.redteam_cases == 50
     assert list(fallback.uat_scenarios) == [f"UAT-{i}" for i in range(1, 9)]
-    assert len(fallback.golden_scenarios) == 7
+    assert len(fallback.golden_scenarios) == 8
 
     sibling_path = PROJECTS_ROOT / "spanskikh" / "cluster_manifest.json"
     if sibling_path.is_file():
@@ -60,9 +60,9 @@ def test_manifest_pydantic_extra_forbid_and_z3_invariants(
     assert ok.z3_status == "SAT"
     assert ok.unsat_core == []
     assert ok.violations == []
-    assert ok.total_disjoint_tools == 28
+    assert ok.total_disjoint_tools == 32
     assert ok.total_offline_tests == manifest.total_offline_tests
-    assert ok.repo_count == 7
+    assert ok.repo_count == 8
 
     raw: dict[str, Any] = manifest.model_dump(mode="json")
     with_extra = {**raw, "unexpected_field": 123}
@@ -70,7 +70,7 @@ def test_manifest_pydantic_extra_forbid_and_z3_invariants(
         ClusterManifest.model_validate(with_extra)
 
     bad_tool_sum = ClusterManifest.model_validate(
-        {**raw, "total_disjoint_tools": 27}
+        {**raw, "total_disjoint_tools": 31}
     )
     res_tool = verify_manifest_z3(bad_tool_sum)
     assert res_tool.passed is False
@@ -90,7 +90,7 @@ def test_manifest_pydantic_extra_forbid_and_z3_invariants(
         [*dup_repos["hostel-ops"]["mcp_tools"], "audit_policy_ruleset"]
     )
     bad_dup = ClusterManifest.model_validate(
-        {**raw, "repos": dup_repos, "total_disjoint_tools": 29}
+        {**raw, "repos": dup_repos, "total_disjoint_tools": 33}
     )
     res_dup = verify_manifest_z3(bad_dup)
     assert res_dup.passed is False
@@ -252,7 +252,7 @@ def test_canonical_manifest_has_cr049_risk_register_and_fallback_parity(
     assert manifest.schema_version == "1.0.0"
     cr_match = re.fullmatch(r"CR-(\d{3})", str(manifest.cluster_release))
     assert cr_match is not None and int(cr_match.group(1)) >= 49
-    assert manifest.total_disjoint_tools == 28
+    assert manifest.total_disjoint_tools == 32
 
     risk_entries = list(manifest.risk_register)
     expected_ids = [f"RSK-{idx:03d}" for idx in range(1, 11)]

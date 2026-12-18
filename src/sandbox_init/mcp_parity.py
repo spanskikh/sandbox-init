@@ -104,6 +104,12 @@ SERVER_REGISTRY: tuple[ServerSpec, ...] = (
         suite="product",
     ),
     ServerSpec(
+        name="fin-ops",
+        repo="fin-ops",
+        module="fin_ops.mcp_server",
+        suite="product",
+    ),
+    ServerSpec(
         name="spanskikh-governance",
         repo="sandbox-init",
         module="sandbox_init.governance_mcp.server",

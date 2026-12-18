@@ -50,6 +50,7 @@ REQUIRED_GUIDE_SECTIONS: tuple[str, ...] = (
     "### 3.4 `hostel-ops`",
     "### 3.5 `logistics-ops`",
     "### 3.6 `telemetry-ops`",
+    "### 3.7 `fin-ops`",
     "## 4. Unified Multi-Agent Supervisor Workflow",
 )
 
@@ -756,26 +757,26 @@ async def _run_uat_5_unified_enterprise_workflow(
         and chain_report.completed_hops == expected_hops
         and not chain_report.short_circuited
     ):
-        invariants.append("six_hop_fastmcp_stdio_supervisor_chain_sat")
+        invariants.append("seven_hop_fastmcp_stdio_supervisor_chain_sat")
     if (
         chain_report.total_tools_discovered == manifest.total_disjoint_tools
         and chain_report.disjoint_tool_namespace
     ):
-        invariants.append("twenty_eight_tool_fastmcp_namespace_disjoint")
+        invariants.append("thirty_two_tool_fastmcp_namespace_disjoint")
     if all(
         h.trace_id == chain_report.trace_id and h.parent_span_id == chain_report.root_span_id
         for h in chain_report.hops
     ):
-        invariants.append("w3c_openinference_trace_id_correlated_6_hops")
+        invariants.append("w3c_openinference_trace_id_correlated_7_hops")
     if golden_report.passed and golden_report.scenarios_verified == len(
         manifest.golden_scenarios
     ):
-        invariants.append("seven_scenario_golden_trace_replay_verified")
+        invariants.append("eight_scenario_golden_trace_replay_verified")
 
     passed = len(invariants) == 4
     return UatScenarioResult(
         uat_id="UAT-5",
-        title="Unified 6-Hop Enterprise Supervisor & Golden Trace Replay",
+        title="Unified 7-Hop Enterprise Supervisor & Golden Trace Replay",
         product_guide_section="Section 4 (Unified Multi-Agent Supervisor)",
         stakeholder_role="Enterprise Multi-Agent Operator & QA Architect",
         target_repos=[
@@ -785,6 +786,7 @@ async def _run_uat_5_unified_enterprise_workflow(
             "hostel-ops",
             "logistics-ops",
             "telemetry-ops",
+            "fin-ops",
         ],
         trace_id=chain_report.trace_id,
         passed=passed,
@@ -1725,7 +1727,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--projects-root",
         type=Path,
         default=None,
-        help="Optional workspace parent directory containing all 7 repos.",
+        help="Optional workspace parent directory containing all 8 repos.",
     )
     parser.add_argument(
         "--format",
