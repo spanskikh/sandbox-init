@@ -2,6 +2,22 @@
 
 All notable changes and formal Change Requests (CRs) for `sandbox-init` are documented in this file.
 
+## [1.6.0] - 2026-12-15 — CR-052: Unified State-Chart + RBAC engine, zero-CDN Starlette UI, read-only DuckDB reporting & lock-free hub executive rollup (FEAT-033)
+### Objective & Risk Mitigated
+- **Closed Residual Risk:** Delivered Z3-verified declarative State-Chart + RBAC invariants (`WF-INV-01..03`) with deterministic SHA-256 Mermaid drift detection, fail-closed `403` zero-CDN Starlette ASGI UI (`< 250 MB` RSS), and read-only DuckDB SDLC telemetry reporting (`ClusterDomainReport` v1.0.0) with zero new dependencies (`ESC-03`).
+- **Traceability:** Change Request `CR-052` (`FEAT-033`, `CAPA-025`, `CAPA-019`, `CAPA-022`).
+
+### Added & Changed
+- `src/sandbox_init/workflow_rbac.py` & `tests/test_workflow_rbac.py` (`AC-01..AC-03`): Strict Pydantic v2 `WorkflowRbacSpec` (`extra="forbid"`, YAML/JSON loader with stdlib fallback), Z3 `unsat_core=True` peeling verifier, and deterministic `<= 85`-char Mermaid compiler/drift detector.
+- `src/sandbox_init/workflow_ui.py` & `tests/test_workflow_ui.py` (`AC-05`): Thin zero-CDN Starlette ASGI app exposing `/health`, `/actions`, `/transition` (`403` fail-closed Z3 RBAC), `/rbac-matrix`, and `/master-data` (`< 250 MB` isolated RSS).
+- `src/sandbox_init/reporting.py` & `tests/test_reporting.py` (`AC-04`): `ClusterDomainReport` v1.0.0 and `export_sdlc_report()` opening `test_telemetry.duckdb` strictly with `read_only=True`.
+- `pyproject.toml`, `src/sandbox_init/__init__.py`, `src/sandbox_init/_fallback_manifest.json`, & `CHANGELOG.md`: Synchronized `CAPA-025` minor bump `1.5.0 -> 1.6.0` and `total_offline_tests = 950`.
+
+### Verification Evidence
+- `./scripts/run_logged.sh cr052_ruff -- .venv/bin/ruff check src tests`: `All checks passed!` (`EXIT_CODE: 0`).
+- `./scripts/run_logged.sh cr052_mypy -- .venv/bin/mypy src tests --strict`: `Success: no issues found in 58 source files` (`EXIT_CODE: 0`).
+- `.venv/bin/pytest -v -m "not integration"`: `177 passed, 4 deselected` (`EXIT_CODE: 0`).
+
 ## [1.5.0] - 2026-12-15 — CR-051: Automated 6-Surface Version Bump, Cross-Repo SBOM/CBOM & Live FastMCP Parity Gates
 ### Objective & Risk Mitigated
 - **Closed Residual Risk:** Eliminates manual 6-surface `CAPA-025` version-bump errors with atomic staging/rollback and Z3 SemVer proofs (`FEAT-039`), enforces `CAPA-007` PEP 610 SBOM hygiene and `abstract-ops` Z3 `PQC-INV-01..05` CBOM readiness across all 7 cluster repositories (`FEAT-040`), and verifies live `stdio` FastMCP runtime tool parity and Z3 pairwise disjointness across all 28 product tools plus the 3-tool `spanskikh-governance` server (`FEAT-041`).

@@ -798,7 +798,11 @@ def test_live_workspace_sdlc_and_compliance_audit() -> None:
 def test_default_repo_version_overrides_telemetry_and_abstract_ops() -> None:
     """Verify cohort overrides track cluster_manifest.json with CR-050 floors."""
     manifest = load_cluster_manifest(verify=True)
-    assert DEFAULT_REPO_VERSION_OVERRIDES["telemetry-ops"] == "0.2.0"
+    assert (
+        DEFAULT_REPO_VERSION_OVERRIDES["telemetry-ops"]
+        == manifest.repos["telemetry-ops"].version
+    )
+    assert _parse_semver(DEFAULT_REPO_VERSION_OVERRIDES["telemetry-ops"]) >= (0, 2, 0)
     assert (
         DEFAULT_REPO_VERSION_OVERRIDES["abstract-ops"]
         == manifest.repos["abstract-ops"].version
@@ -858,6 +862,7 @@ def test_release_audit_cohort_version_overrides_for_telemetry_ops(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    expected_tel_ver = DEFAULT_REPO_VERSION_OVERRIDES["telemetry-ops"]
     ws = _seed_sdlc_workspace(tmp_path, version="1.0.0", create_symlinks=False)
     tel_dir = ws / "telemetry-ops"
     (tel_dir / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
@@ -870,7 +875,7 @@ def test_release_audit_cohort_version_overrides_for_telemetry_ops(
         "[build-system]\n"
         'requires = ["setuptools>=68"]\n'
         'build-backend = "setuptools.build_meta"\n\n'
-        '[project]\nname = "telemetry-ops"\nversion = "0.2.0"\n',
+        f'[project]\nname = "telemetry-ops"\nversion = "{expected_tel_ver}"\n',
         encoding="utf-8",
     )
     (tel_dir / "README.md").write_text(
@@ -898,7 +903,7 @@ def test_release_audit_cohort_version_overrides_for_telemetry_ops(
     expected_sb_ver = DEFAULT_REPO_VERSION_OVERRIDES.get("sandbox-init", "1.0.0")
     assert rep.passed is True, rep.model_dump_json(indent=2)
     assert rep.repo_versions_checked["sandbox-init"] == expected_sb_ver
-    assert rep.repo_versions_checked["telemetry-ops"] == "0.2.0"
+    assert rep.repo_versions_checked["telemetry-ops"] == expected_tel_ver
 
     rc_bad = main(
         [
@@ -908,7 +913,7 @@ def test_release_audit_cohort_version_overrides_for_telemetry_ops(
             "--target-version",
             "1.0.0",
             "--repo-version",
-            "telemetry-ops=0.3.0",
+            "telemetry-ops=9.9.9",
             "--format",
             "json",
         ]
@@ -1517,6 +1522,7 @@ def test_cr049_target_versions_dunder_version_and_devprocess_rules() -> None:
         "interview-ops": (1, 1, 0),
         "hostel-ops": (1, 1, 0),
         "logistics-ops": (2, 1, 0),
+        "telemetry-ops": (0, 2, 0),
     }
     for repo_name, floor in cr050_floors.items():
         actual_ver = manifest.repos[repo_name].version
@@ -1524,7 +1530,6 @@ def test_cr049_target_versions_dunder_version_and_devprocess_rules() -> None:
         assert _parse_semver(actual_ver) >= floor, (
             f"{repo_name}: version {actual_ver!r} < CR-050 floor {floor}"
         )
-    assert manifest.repos["telemetry-ops"].version == "0.2.0"
 
     hub_dir = REPO_ROOT.parent / "spanskikh"
     devp_path = hub_dir / "DEVPROCESS.md"
