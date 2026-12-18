@@ -50,9 +50,9 @@
         "audit_policy_ruleset",
         "synthesize_verified_policy"
       ],
-      "offline_test_count": 82,
+      "offline_test_count": 91,
       "role": "product_mcp",
-      "version": "2.2.0"
+      "version": "2.3.0"
     },
     "fin-ops": {
       "mcp_tools": [
@@ -328,7 +328,7 @@
   ],
   "schema_version": "1.0.0",
   "total_disjoint_tools": 32,
-  "total_offline_tests": 1074,
+  "total_offline_tests": 1083,
   "uat_scenarios": [
     "UAT-1",
     "UAT-2",
