@@ -62,7 +62,7 @@ HOP_ORDER: tuple[tuple[HopRepo, str], ...] = (
 class WorkerHopResult(BaseModel):
     """Execution record and Z3 verdict for a single FastMCP stdio worker hop."""
 
-    hop_index: int = Field(ge=1, le=6)
+    hop_index: int = Field(ge=1)
     repo: HopRepo
     tool_name: str = Field(min_length=1)
     status: Literal["SAT", "UNSAT"]
@@ -83,7 +83,7 @@ class OrchestrationReport(BaseModel):
     root_span_id: str = Field(min_length=16, max_length=16)
     overall_status: Literal["SAT", "UNSAT"]
     short_circuited: bool
-    completed_hops: int = Field(ge=0, le=6)
+    completed_hops: int = Field(ge=0)
     total_tools_discovered: int = Field(ge=0)
     disjoint_tool_namespace: bool
     hops: list[WorkerHopResult] = Field(default_factory=list)
@@ -94,7 +94,7 @@ class GoldenHopExpectation(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    hop_index: int = Field(ge=1, le=6)
+    hop_index: int = Field(ge=1)
     repo: HopRepo
     tool_name: str
     status: Literal["SAT", "UNSAT"]
@@ -116,7 +116,7 @@ class GoldenScenarioFixture(BaseModel):
     root_span_id: str = Field(min_length=16, max_length=16)
     overall_status: Literal["SAT", "UNSAT"]
     short_circuited: bool
-    completed_hops: int = Field(ge=0, le=6)
+    completed_hops: int = Field(ge=0)
     total_tools_discovered: int = Field(ge=0)
     disjoint_tool_namespace: bool
     hops: list[GoldenHopExpectation] = Field(default_factory=list)
@@ -1322,8 +1322,9 @@ async def run_supervisor_chain(
     trace_id: str | None = None,
     deterministic_trace: bool = False,
     audit_db_path: Path | str | None = None,
+    timeout_s: float = 30.0,
 ) -> OrchestrationReport:
-    """Execute the 5-repo FastMCP stdio Supervisor/Worker chain with Z3 gating."""
+    """Execute the multi-repo FastMCP stdio Supervisor/Worker chain with Z3."""
     resolved_projects = (
         DEFAULT_REPO_ROOT.parent if projects_root is None else projects_root
     ).resolve()
@@ -1367,14 +1368,30 @@ async def run_supervisor_chain(
                     parent_span_id=root_ctx.span_id,
                 )
                 async with stdio_client(params) as (read, write):
-                    async with ClientSession(read, write) as session:
-                        await session.initialize()
-                        listed = await session.list_tools()
+                    async with ClientSession(
+                        read,
+                        write,
+                        read_timeout_seconds=timeout_s,
+                    ) as session:
+                        await asyncio.wait_for(
+                            session.initialize(),
+                            timeout=timeout_s,
+                        )
+                        listed = await asyncio.wait_for(
+                            session.list_tools(),
+                            timeout=timeout_s,
+                        )
                         discovered = sorted(t.name for t in listed.tools)
                         if tool_name not in discovered:
-                            msg = f"Tool {tool_name!r} missing from {repo}: {discovered}"
+                            msg = (
+                                f"Tool {tool_name!r} missing from "
+                                f"{repo}: {discovered}"
+                            )
                             raise RuntimeError(msg)
-                        call_res = await session.call_tool(tool_name, hop_payloads[repo])
+                        call_res = await asyncio.wait_for(
+                            session.call_tool(tool_name, hop_payloads[repo]),
+                            timeout=timeout_s,
+                        )
                         data = _extract_payload(call_res)
 
                 raw_status = _extract_status(data)

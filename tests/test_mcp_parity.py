@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import time
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import pytest
 
@@ -235,6 +235,9 @@ def _make_probe(
     tools: list[ToolSchemaInfo],
     expected: list[str],
     suite: str = "product",
+    *,
+    protocol_version: str | None = None,
+    capabilities: dict[str, Any] | None = None,
 ) -> ServerProbeResult:
     """Construct a synthetic ServerProbeResult for negative mutation tests.
 
@@ -243,6 +246,8 @@ def _make_probe(
         tools: Simulated runtime tool schemas returned by tools/list.
         expected: Manifest-expected tool names for this server.
         suite: Either 'product' or 'governance'.
+        protocol_version: Optional MCP protocolVersion from initialize.
+        capabilities: Optional MCP server capabilities dict.
 
     Returns:
         ServerProbeResult fixture instance.
@@ -261,6 +266,8 @@ def _make_probe(
         schema_violations=[],
         error=None,
         elapsed_ms=10.0,
+        protocol_version=protocol_version,
+        capabilities=dict(capabilities or {}),
     )
 
 
@@ -365,3 +372,202 @@ def test_negative_mutation_cross_server_tool_collision_z3_unsat() -> None:
     assert report.passed is False
     assert report.z3_disjointness.z3_status == "UNSAT"
     assert any("TOOL_COLLISION" in v for v in report.violations)
+
+
+def _write_paginated_stdio_server(
+    repo_dir: Path,
+    pkg_name: str,
+    mode: Literal["two_pages", "duplicate_cursor", "max_pages"],
+    req_log: Path,
+) -> ServerSpec:
+    """Create a synthetic stdio MCP server exercising tools/list pagination.
+
+    Args:
+        repo_dir: Synthetic repository directory inside tmp_path.
+        pkg_name: Python package name containing server.py.
+        mode: Pagination behavior mode for test assertions.
+        req_log: File recording received tools/list JSON-RPC request ids.
+
+    Returns:
+        ServerSpec targeting the synthetic paginated server module.
+    """
+    src_pkg = repo_dir / "src" / pkg_name
+    src_pkg.mkdir(parents=True, exist_ok=True)
+    (src_pkg / "__init__.py").write_text("", encoding="utf-8")
+
+    body = (
+        "import json, pathlib, sys\n"
+        f"MODE = {mode!r}\n"
+        f"LOG = pathlib.Path({str(req_log)!r})\n"
+        "def _mk_tool(name: str) -> dict[str, object]:\n"
+        "    return {\n"
+        "        'name': name,\n"
+        "        'description': f'Tool {name}.',\n"
+        "        'inputSchema': {'type': 'object', 'properties': {}},\n"
+        "    }\n"
+        "def _run_stdio() -> None:\n"
+        "    ids: list[object] = []\n"
+        "    page_idx = 0\n"
+        "    for raw in sys.stdin:\n"
+        "        line = raw.strip()\n"
+        "        if not line:\n"
+        "            continue\n"
+        "        msg = json.loads(line)\n"
+        "        method = msg.get('method')\n"
+        "        req_id = msg.get('id')\n"
+        "        if method == 'initialize':\n"
+        "            resp = {\n"
+        "                'jsonrpc': '2.0',\n"
+        "                'id': req_id,\n"
+        "                'result': {\n"
+        "                    'protocolVersion': '2025-03-26',\n"
+        "                    'capabilities': {\n"
+        "                        'tools': {'listChanged': True}\n"
+        "                    },\n"
+        "                    'serverInfo': {\n"
+        "                        'name': 'paged-srv',\n"
+        "                        'version': '0.1.0',\n"
+        "                    },\n"
+        "                },\n"
+        "            }\n"
+        "            sys.stdout.write(json.dumps(resp) + '\\n')\n"
+        "            sys.stdout.flush()\n"
+        "        elif method == 'notifications/initialized':\n"
+        "            continue\n"
+        "        elif method == 'tools/list':\n"
+        "            ids.append(req_id)\n"
+        "            LOG.write_text(json.dumps(ids), encoding='utf-8')\n"
+        "            cursor = (msg.get('params') or {}).get('cursor')\n"
+        "            page_idx += 1\n"
+        "            if MODE == 'two_pages':\n"
+        "                if cursor is None:\n"
+        "                    result = {\n"
+        "                        'tools': [_mk_tool('zeta_tool')],\n"
+        "                        'nextCursor': 'page-2',\n"
+        "                    }\n"
+        "                else:\n"
+        "                    result = {\n"
+        "                        'tools': [_mk_tool('alpha_tool')],\n"
+        "                    }\n"
+        "            elif MODE == 'duplicate_cursor':\n"
+        "                result = {\n"
+        "                    'tools': [_mk_tool(f'tool_{page_idx}')],\n"
+        "                    'nextCursor': 'stuck-cursor',\n"
+        "                }\n"
+        "            else:\n"
+        "                result = {\n"
+        "                    'tools': [_mk_tool(f'tool_{page_idx}')],\n"
+        "                    'nextCursor': f'cur-{page_idx}',\n"
+        "                }\n"
+        "            resp = {\n"
+        "                'jsonrpc': '2.0',\n"
+        "                'id': req_id,\n"
+        "                'result': result,\n"
+        "            }\n"
+        "            sys.stdout.write(json.dumps(resp) + '\\n')\n"
+        "            sys.stdout.flush()\n"
+        "class _PagedMcp:\n"
+        "    def run(self, **kwargs: object) -> None:\n"
+        "        _run_stdio()\n"
+        "mcp = _PagedMcp()\n"
+    )
+    (src_pkg / "server.py").write_text(body, encoding="utf-8")
+    expected = ("alpha_tool", "zeta_tool") if mode == "two_pages" else ()
+    return ServerSpec(
+        name=repo_dir.name,
+        repo=repo_dir.name,
+        module=f"{pkg_name}.server",
+        suite="product",
+        expected_tools=expected,
+    )
+
+
+@pytest.mark.asyncio
+async def test_tools_list_pagination_and_cursor_safety_caps(
+    tmp_path: Path,
+) -> None:
+    """Verify 2-page nextCursor pagination and loop/page-cap failure modes."""
+    req_log = tmp_path / "two_pages_ids.json"
+    spec_ok = _write_paginated_stdio_server(
+        tmp_path / "paged-ok", "paged_ok", "two_pages", req_log
+    )
+    res_ok = await probe_server_stdio(spec_ok, tmp_path, timeout_s=3.0)
+    assert res_ok.passed is True
+    assert [t.name for t in res_ok.tools] == ["alpha_tool", "zeta_tool"]
+    assert res_ok.protocol_version == "2025-03-26"
+    assert res_ok.capabilities == {"tools": {"listChanged": True}}
+    assert req_log.read_text(encoding="utf-8") == "[2, 3]"
+
+    dup_log = tmp_path / "dup_ids.json"
+    spec_dup = _write_paginated_stdio_server(
+        tmp_path / "paged-dup", "paged_dup", "duplicate_cursor", dup_log
+    )
+    res_dup = await probe_server_stdio(spec_dup, tmp_path, timeout_s=3.0)
+    assert res_dup.passed is False
+    assert res_dup.error is not None
+    assert "duplicate" in res_dup.error.lower()
+    assert res_dup.protocol_version is None
+    assert res_dup.capabilities == {}
+
+    max_log = tmp_path / "max_ids.json"
+    spec_max = _write_paginated_stdio_server(
+        tmp_path / "paged-max", "paged_max", "max_pages", max_log
+    )
+    res_max = await probe_server_stdio(spec_max, tmp_path, timeout_s=3.0)
+    assert res_max.passed is False
+    assert res_max.error is not None
+    assert "exceeded max 10 pages" in res_max.error.lower()
+    assert res_max.protocol_version is None
+    assert res_max.capabilities == {}
+
+
+def test_evaluate_parity_preserves_protocol_version_and_capabilities() -> None:
+    """Verify evaluate_parity retains protocol_version and capabilities."""
+    caps = {"tools": {"listChanged": True}, "logging": {}}
+    probed = [
+        _make_probe(
+            "sandbox-init",
+            [_valid_tool("tool_a")],
+            ["tool_a"],
+            protocol_version="2025-03-26",
+            capabilities=caps,
+        ),
+        _make_probe(
+            "spanskikh-governance",
+            [_valid_tool(name) for name in GOVERNANCE_EXPECTED_TOOLS],
+            list(GOVERNANCE_EXPECTED_TOOLS),
+            suite="governance",
+            protocol_version="2024-11-05",
+            capabilities={"tools": {}},
+        ),
+    ]
+    report = evaluate_parity(probed, {"sandbox-init": ["tool_a"]})
+    assert report.passed is True
+    assert len(report.product_results) == 1
+    prod = report.product_results[0]
+    assert prod.protocol_version == "2025-03-26"
+    assert prod.capabilities == caps
+    assert report.governance_result is not None
+    assert report.governance_result.protocol_version == "2024-11-05"
+    assert report.governance_result.capabilities == {"tools": {}}
+
+
+def test_validate_tool_schema_rejects_invalid_draft_2020_12() -> None:
+    """Verify Draft 2020-12 meta-schema violations fail closed."""
+    bad_meta = ToolSchemaInfo(
+        name="bad_meta_tool",
+        description="Has object type but invalid Draft 2020-12 property.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "count": {"type": "not_a_valid_json_schema_type"},
+            },
+        },
+    )
+    violations = validate_tool_schema(bad_meta)
+    assert any("Draft 2020-12" in v for v in violations)
+
+    probed = [_make_probe("sandbox-init", [bad_meta], ["bad_meta_tool"])]
+    report = evaluate_parity(probed, {"sandbox-init": ["bad_meta_tool"]})
+    assert report.passed is False
+    assert any("Draft 2020-12" in v for v in report.violations)

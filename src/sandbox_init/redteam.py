@@ -82,7 +82,7 @@ class AdversarialAttackVerdict(BaseModel):
     root_span_id: str = Field(min_length=16, max_length=16)
     overall_status: Literal["SAT", "UNSAT"]
     blocked: bool
-    completed_hops: int = Field(ge=1, le=6)
+    completed_hops: int = Field(ge=1)
     violations: list[str] = Field(default_factory=list)
 
 

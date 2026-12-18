@@ -14,10 +14,13 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
+import jsonschema
 import z3
 from pydantic import BaseModel, ConfigDict, Field
 
 from sandbox_init.manifest import load_cluster_manifest
+
+_MAX_TOOLS_LIST_PAGES = 10
 
 SuiteKind = Literal["product", "governance"]
 
@@ -135,6 +138,8 @@ class ServerProbeResult(BaseModel):
     schema_violations: list[str]
     error: str | None = None
     elapsed_ms: float = 0.0
+    protocol_version: str | None = None
+    capabilities: dict[str, Any] = Field(default_factory=dict)
 
 
 class DisjointnessZ3Result(BaseModel):
@@ -200,6 +205,15 @@ def validate_tool_schema(tool: ToolSchemaInfo) -> list[str]:
                 violations.append(
                     f"SCHEMA_INVALID: tool '{tool.name}' required must be list"
                 )
+
+    if isinstance(schema, dict):
+        try:
+            jsonschema.Draft202012Validator.check_schema(schema)
+        except jsonschema.SchemaError as exc:
+            violations.append(
+                f"SCHEMA_INVALID: tool '{tool.name}' "
+                f"Draft 2020-12 error: {exc.message}"
+            )
     return violations
 
 
@@ -321,6 +335,8 @@ def evaluate_parity(
             schema_violations=schema_viols,
             error=raw.error,
             elapsed_ms=raw.elapsed_ms,
+            protocol_version=raw.protocol_version,
+            capabilities=dict(raw.capabilities),
         )
         if raw.suite == "governance":
             governance_result = updated
@@ -402,7 +418,7 @@ async def _read_jsonrpc_response(
 
 async def _handshake_and_list_tools(
     proc: asyncio.subprocess.Process,
-) -> list[ToolSchemaInfo]:
+) -> tuple[list[ToolSchemaInfo], str | None, dict[str, Any]]:
     """Execute MCP initialize -> notifications/initialized -> tools/list."""
     assert proc.stdin is not None
     assert proc.stdout is not None
@@ -423,7 +439,13 @@ async def _handshake_and_list_tools(
             },
         },
     )
-    await _read_jsonrpc_response(proc.stdout, expected_id=1)
+    init_res = await _read_jsonrpc_response(proc.stdout, expected_id=1)
+    raw_proto = init_res.get("protocolVersion")
+    protocol_version = (
+        raw_proto if isinstance(raw_proto, str) and raw_proto.strip() else None
+    )
+    raw_caps = init_res.get("capabilities")
+    capabilities = dict(raw_caps) if isinstance(raw_caps, dict) else {}
 
     await _send_jsonrpc(
         proc.stdin,
@@ -433,37 +455,64 @@ async def _handshake_and_list_tools(
         },
     )
 
-    await _send_jsonrpc(
-        proc.stdin,
-        {
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/list",
-            "params": {},
-        },
-    )
-    list_res = await _read_jsonrpc_response(proc.stdout, expected_id=2)
-    raw_tools = list_res.get("tools", [])
-    if not isinstance(raw_tools, list):
-        msg = "tools/list response 'tools' field is not a list"
-        raise RuntimeError(msg)
-
     parsed: list[ToolSchemaInfo] = []
-    for item in raw_tools:
-        if not isinstance(item, dict):
-            continue
-        name = str(item.get("name", ""))
-        desc = str(item.get("description") or "")
-        raw_schema = item.get("inputSchema")
-        schema = raw_schema if isinstance(raw_schema, dict) else {}
-        parsed.append(
-            ToolSchemaInfo(
-                name=name,
-                description=desc,
-                input_schema=schema,
-            )
+    seen_cursors: set[str] = set()
+    cursor: str | None = None
+    req_id = 2
+
+    for page in range(_MAX_TOOLS_LIST_PAGES):
+        params: dict[str, Any] = {}
+        if cursor is not None:
+            params["cursor"] = cursor
+        await _send_jsonrpc(
+            proc.stdin,
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "tools/list",
+                "params": params,
+            },
         )
-    return sorted(parsed, key=lambda t: t.name)
+        list_res = await _read_jsonrpc_response(
+            proc.stdout, expected_id=req_id
+        )
+        req_id += 1
+        raw_tools = list_res.get("tools", [])
+        if not isinstance(raw_tools, list):
+            msg = "tools/list response 'tools' field is not a list"
+            raise RuntimeError(msg)
+
+        for item in raw_tools:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name", ""))
+            desc = str(item.get("description") or "")
+            raw_schema = item.get("inputSchema")
+            schema = raw_schema if isinstance(raw_schema, dict) else {}
+            parsed.append(
+                ToolSchemaInfo(
+                    name=name,
+                    description=desc,
+                    input_schema=schema,
+                )
+            )
+
+        next_cursor = list_res.get("nextCursor")
+        if not isinstance(next_cursor, str) or not next_cursor:
+            break
+        if next_cursor in seen_cursors:
+            msg = f"Duplicate tools/list cursor detected: {next_cursor!r}"
+            raise RuntimeError(msg)
+        seen_cursors.add(next_cursor)
+        if page + 1 >= _MAX_TOOLS_LIST_PAGES:
+            msg = (
+                f"tools/list pagination exceeded max "
+                f"{_MAX_TOOLS_LIST_PAGES} pages"
+            )
+            raise RuntimeError(msg)
+        cursor = next_cursor
+
+    return sorted(parsed, key=lambda t: t.name), protocol_version, capabilities
 
 
 async def _teardown_process(proc: asyncio.subprocess.Process) -> None:
@@ -525,6 +574,8 @@ async def probe_server_stdio(
             schema_violations=[],
             error=f"Repository directory missing: {spec.repo}",
             elapsed_ms=round((time.monotonic() - started) * 1000.0, 2),
+            protocol_version=None,
+            capabilities={},
         )
 
     venv_py = repo_dir / ".venv" / "bin" / "python"
@@ -557,7 +608,7 @@ async def probe_server_stdio(
             env=env,
             limit=2 * 1024 * 1024,
         )
-        tools = await asyncio.wait_for(
+        tools, protocol_version, capabilities = await asyncio.wait_for(
             _handshake_and_list_tools(proc),
             timeout=timeout_s,
         )
@@ -582,6 +633,8 @@ async def probe_server_stdio(
             schema_violations=schema_viols,
             error=None,
             elapsed_ms=round((time.monotonic() - started) * 1000.0, 2),
+            protocol_version=protocol_version,
+            capabilities=capabilities,
         )
     except TimeoutError:
         return ServerProbeResult(
@@ -595,6 +648,8 @@ async def probe_server_stdio(
             schema_violations=[],
             error=f"Timeout after {timeout_s:.2f}s waiting for stdio server",
             elapsed_ms=round((time.monotonic() - started) * 1000.0, 2),
+            protocol_version=None,
+            capabilities={},
         )
     except Exception as exc:
         return ServerProbeResult(
@@ -608,6 +663,8 @@ async def probe_server_stdio(
             schema_violations=[],
             error=f"Probe failed ({type(exc).__name__}): {exc}",
             elapsed_ms=round((time.monotonic() - started) * 1000.0, 2),
+            protocol_version=None,
+            capabilities={},
         )
     finally:
         if proc is not None:

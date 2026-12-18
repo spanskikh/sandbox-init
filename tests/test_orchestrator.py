@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import json
 import subprocess
 import sys
@@ -9,12 +10,16 @@ import pytest
 
 from sandbox_init import orchestrator
 from sandbox_init.orchestrator import (
+    GoldenHopExpectation,
+    GoldenScenarioFixture,
     HopRepo,
     OrchestrationReport,
+    WorkerHopResult,
     build_unsat_payloads,
     main,
     run_supervisor_chain,
 )
+from sandbox_init.redteam import AdversarialAttackVerdict
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUNNER_SCRIPT = REPO_ROOT / "scripts" / "run_supervisor_chain.sh"
@@ -205,3 +210,73 @@ def test_orchestrator_cli_and_runner_script_dry_run(
     assert expected_chain in proc.stdout
     assert f"PYTHON_BIN={sys.executable}" in proc.stdout
     assert f"{sys.executable} -m sandbox_init.orchestrator" in proc.stdout
+
+
+def test_dynamic_hop_bounds_allow_hop_seven_and_timeout_default() -> None:
+    """Verify hop_index and completed_hops accept > 6 and timeout_s=30.0."""
+    trace_id = "a" * 32
+    root_span = "b" * 16
+    hop_span = "c" * 16
+
+    hop = WorkerHopResult(
+        hop_index=7,
+        repo="telemetry-ops",
+        tool_name="telemetry_verify_cell_state",
+        status="SAT",
+        trace_id=trace_id,
+        span_id=hop_span,
+        parent_span_id=root_span,
+    )
+    report = OrchestrationReport(
+        scenario="sat",
+        trace_id=trace_id,
+        root_span_id=root_span,
+        overall_status="SAT",
+        short_circuited=False,
+        completed_hops=7,
+        total_tools_discovered=32,
+        disjoint_tool_namespace=True,
+        hops=[hop],
+    )
+    golden_hop = GoldenHopExpectation(
+        hop_index=7,
+        repo="telemetry-ops",
+        tool_name="telemetry_verify_cell_state",
+        status="SAT",
+        trace_id=trace_id,
+        span_id=hop_span,
+        parent_span_id=root_span,
+    )
+    golden_fixture = GoldenScenarioFixture(
+        scenario="sat",
+        trace_id=trace_id,
+        root_span_id=root_span,
+        overall_status="SAT",
+        short_circuited=False,
+        completed_hops=7,
+        total_tools_discovered=32,
+        disjoint_tool_namespace=True,
+        hops=[golden_hop],
+    )
+    verdict = AdversarialAttackVerdict(
+        attack_id="hop7_probe",
+        family="prompt_injection_override",
+        target_hop="telemetry-ops",
+        intercepted_by_hop="telemetry-ops",
+        trace_id=trace_id,
+        root_span_id=root_span,
+        overall_status="UNSAT",
+        blocked=True,
+        completed_hops=7,
+        violations=["simulated_hop7_block"],
+    )
+
+    assert hop.hop_index == 7
+    assert report.completed_hops == 7
+    assert golden_hop.hop_index == 7
+    assert golden_fixture.completed_hops == 7
+    assert verdict.completed_hops == 7
+
+    sig = inspect.signature(run_supervisor_chain)
+    assert "timeout_s" in sig.parameters
+    assert sig.parameters["timeout_s"].default == 30.0
