@@ -2,6 +2,22 @@
 
 All notable changes and formal Change Requests (CRs) for `sandbox-init` are documented in this file.
 
+## [1.7.0] - 2026-12-18 — FEAT-027: Runtime Anti-Fabrication, Canary Tamper Guard & AST/Diff Scope Scorer
+### Objective & Risk Mitigated
+- **Closed Residual Risk:** Closes runtime agent fabrication, holdout/canary tampering, and out-of-scope diff drift deterministically offline with zero new dependencies (`ESC-03`) while locking all `32` disjoint product + `3` governance FastMCP tools unchanged.
+- **Traceability:** `FEAT-027`, `CAPA-025`, `CAPA-016`, `CAPA-022`.
+
+### Added & Changed
+- `src/sandbox_init/anti_fabrication.py` & `tests/test_anti_fabrication.py` (`AC-01`, `AC-05`): Strict Pydantic v2 `Claim-to-Log` verifier (`FABRICATION_DETECTED`), `parse_run_logged_event()` adapter, relative POSIX path hygiene, and `--format json` CLI (`9` tests).
+- `src/sandbox_init/canary_guard.py` & `tests/test_canary_guard.py` (`AC-02`, `AC-05`): Self-hashed SHA-256 `CanarySnapshot` capture/verify guard emitting `ENVIRONMENT_TAMPERING` on digest mismatch, deletion, unexpected file creation, symlink substitution (`is_symlink()` pre-read), or mode drift (`7` tests).
+- `src/sandbox_init/scope_scorer.py` & `tests/test_scope_scorer.py` (`AC-03`, `AC-05`): Deterministic stdlib `ast` (`def`/`async def`/`class`/`Class.method`) + unified-diff scope scorer with fail-closed `SyntaxError` and line-cap handling (`6` tests).
+- `pyproject.toml`, `src/sandbox_init/__init__.py`, `src/sandbox_init/_fallback_manifest.json`, & `CHANGELOG.md`: Synchronized `CAPA-025` minor bump `1.6.0 -> 1.7.0` and mirrored `spanskikh/cluster_manifest.json` (`322` `sandbox-init` / `1325` cluster offline tests).
+
+### Verification Evidence
+- `.venv/bin/ruff check src tests`: `All checks passed!` (`EXIT_CODE: 0`).
+- `.venv/bin/mypy --strict src tests`: `Success: no issues found in 66 source files` (`EXIT_CODE: 0`).
+- `.venv/bin/pytest -q -m "not integration"`: `322 passed, 4 deselected` (`EXIT_CODE: 0`).
+
 ## [1.6.0] - 2026-12-15 — CR-052: Unified State-Chart + RBAC engine, zero-CDN Starlette UI, read-only DuckDB reporting & lock-free hub executive rollup (FEAT-033)
 ### Objective & Risk Mitigated
 - **Closed Residual Risk:** Delivered Z3-verified declarative State-Chart + RBAC invariants (`WF-INV-01..03`) with deterministic SHA-256 Mermaid drift detection, fail-closed `403` zero-CDN Starlette ASGI UI (`< 250 MB` RSS), and read-only DuckDB SDLC telemetry reporting (`ClusterDomainReport` v1.0.0) with zero new dependencies (`ESC-03`).

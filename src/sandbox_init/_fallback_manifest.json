@@ -50,9 +50,9 @@
         "audit_policy_ruleset",
         "synthesize_verified_policy"
       ],
-      "offline_test_count": 140,
+      "offline_test_count": 146,
       "role": "product_mcp",
-      "version": "2.4.0"
+      "version": "2.5.0"
     },
     "fin-ops": {
       "mcp_tools": [
@@ -109,15 +109,15 @@
         "record_node_memory_telemetry",
         "synthesize_valid_allocation"
       ],
-      "offline_test_count": 300,
+      "offline_test_count": 322,
       "role": "orchestrator_mcp",
-      "version": "1.6.0"
+      "version": "1.7.0"
     },
     "spanskikh": {
       "mcp_tools": [],
-      "offline_test_count": 130,
+      "offline_test_count": 133,
       "role": "governance_hub",
-      "version": "1.5.0"
+      "version": "1.6.0"
     },
     "telemetry-ops": {
       "mcp_tools": [
@@ -328,7 +328,7 @@
   ],
   "schema_version": "1.0.0",
   "total_disjoint_tools": 32,
-  "total_offline_tests": 1294,
+  "total_offline_tests": 1325,
   "uat_scenarios": [
     "UAT-1",
     "UAT-2",
