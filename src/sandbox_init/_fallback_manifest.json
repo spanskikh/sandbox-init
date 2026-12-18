@@ -109,7 +109,7 @@
         "record_node_memory_telemetry",
         "synthesize_valid_allocation"
       ],
-      "offline_test_count": 182,
+      "offline_test_count": 300,
       "role": "orchestrator_mcp",
       "version": "1.6.0"
     },
@@ -328,7 +328,7 @@
   ],
   "schema_version": "1.0.0",
   "total_disjoint_tools": 32,
-  "total_offline_tests": 1126,
+  "total_offline_tests": 1244,
   "uat_scenarios": [
     "UAT-1",
     "UAT-2",
