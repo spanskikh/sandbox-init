@@ -50,7 +50,7 @@
         "audit_policy_ruleset",
         "synthesize_verified_policy"
       ],
-      "offline_test_count": 91,
+      "offline_test_count": 90,
       "role": "product_mcp",
       "version": "2.3.0"
     },
@@ -81,9 +81,9 @@
         "generate_verified_cv_claims",
         "hybrid_search_ssot"
       ],
-      "offline_test_count": 68,
+      "offline_test_count": 96,
       "role": "product_mcp",
-      "version": "1.2.0"
+      "version": "1.3.0"
     },
     "logistics-ops": {
       "mcp_tools": [
@@ -115,7 +115,7 @@
     },
     "spanskikh": {
       "mcp_tools": [],
-      "offline_test_count": 114,
+      "offline_test_count": 130,
       "role": "governance_hub",
       "version": "1.5.0"
     },
@@ -328,7 +328,7 @@
   ],
   "schema_version": "1.0.0",
   "total_disjoint_tools": 32,
-  "total_offline_tests": 1083,
+  "total_offline_tests": 1126,
   "uat_scenarios": [
     "UAT-1",
     "UAT-2",
