@@ -61,9 +61,9 @@
         "fin_verify_lob_invariants",
         "fin_verify_workflow_rbac"
       ],
-      "offline_test_count": 25,
+      "offline_test_count": 26,
       "role": "product_mcp",
-      "version": "0.1.0"
+      "version": "0.2.0"
     },
     "hostel-ops": {
       "mcp_tools": [
@@ -328,7 +328,7 @@
   ],
   "schema_version": "1.0.0",
   "total_disjoint_tools": 32,
-  "total_offline_tests": 1073,
+  "total_offline_tests": 1074,
   "uat_scenarios": [
     "UAT-1",
     "UAT-2",
